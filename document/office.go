@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"path"
 	"strconv"
 	"strings"
 
@@ -89,15 +90,28 @@ func zipFormat(r io.ReaderAt, size int64, head []byte, l Limits) (format string,
 	// another as the last, and each would be expanded.
 	names := make(map[string]bool, len(zr.File))
 	for _, f := range zr.File {
-		if names[f.Name] {
-			return "", refuse(format, "damaged package: two entries named %.80q", f.Name)
+		name := entryName(f.Name)
+		if names[name] {
+			return "", refuse(format, "damaged package: two entries named %.80q", name)
 		}
-		names[f.Name] = true
+		names[name] = true
 	}
 	if format == "epub" || format == "opendocument" {
 		return "", refuse(format, "unsupported format")
 	}
 	return format, nil
+}
+
+// entryName is the part an entry's name stands for, however it was written:
+// `\word\Document.xml` and `word//document.xml` are both word/document.xml to
+// one reader or another, part names being compared without regard to case.
+func entryName(name string) string {
+	name = strings.ReplaceAll(name, `\`, "/")
+	clean := strings.ToLower(path.Clean("/" + name)[1:])
+	if strings.HasSuffix(name, "/") {
+		clean += "/" // a directory, which is no part
+	}
+	return clean
 }
 
 var errPartTooLarge = errors.New("a part expands beyond the size limit")
@@ -175,6 +189,8 @@ type rules struct {
 	skip map[string]bool
 	// space are elements that stand for, or end with, white space.
 	space map[string]bool
+	// note, when set, is shown every element, to name what is not read.
+	note func(*found, xml.StartElement)
 }
 
 func set(names ...string) map[string]bool {
@@ -191,6 +207,7 @@ var (
 		within: set("t"),
 		skip:   set("Fallback", "fld", "rPh"),
 		space:  set("p", "br", "cr", "tab"),
+		note:   (*found).ooxml,
 	}
 	odfRules = rules{
 		within: set("body"),
@@ -199,12 +216,15 @@ var (
 	}
 )
 
-func (r rules) read(ctx context.Context, data []byte, out *textBuf) error {
+func (r rules) read(ctx context.Context, data []byte, out *textBuf, u *found) error {
 	in, skipped := 0, 0
 	return walkXML(ctx, data, func(tok xml.Token) error {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			name := t.Name.Local
+			if r.note != nil {
+				r.note(u, t)
+			}
 			if skipped > 0 || r.skip[name] {
 				skipped++
 				return nil
@@ -241,11 +261,7 @@ func readODF(ctx context.Context, data []byte, l Limits, out *textBuf, u *found)
 	if err != nil {
 		return err
 	}
-	names := make([]string, len(zr.File))
-	for i, f := range zr.File {
-		names[i] = f.Name
-	}
-	u.entries(names)
+	u.entries(zr)
 	// One budget for everything this file expands to.
 	left := l.MaxExpandedBytes
 	part := func(f *zip.File) ([]byte, error) {
@@ -281,7 +297,7 @@ func readODF(ctx context.Context, data []byte, l Limits, out *textBuf, u *found)
 	if !found {
 		return errors.New("damaged package: no content.xml")
 	}
-	if err := odfRules.read(ctx, content, out); err != nil {
+	if err := odfRules.read(ctx, content, out, u); err != nil {
 		return err
 	}
 	for _, p := range [][]byte{content, styles} {
@@ -362,7 +378,7 @@ func (o ooxml) ordered(ctx context.Context, kind, element string) ([]string, err
 	return out, nil
 }
 
-func (o ooxml) readParts(ctx context.Context, names []string, r rules, out *textBuf) error {
+func (o ooxml) readParts(ctx context.Context, names []string, r rules, out *textBuf, u *found) error {
 	seen := map[string]bool{}
 	for _, n := range names {
 		if seen[n] {
@@ -373,7 +389,7 @@ func (o ooxml) readParts(ctx context.Context, names []string, r rules, out *text
 		if err != nil {
 			return err
 		}
-		if err := r.read(ctx, data, out); err != nil {
+		if err := r.read(ctx, data, out, u); err != nil {
 			return err
 		}
 	}
@@ -381,6 +397,13 @@ func (o ooxml) readParts(ctx context.Context, names []string, r rules, out *text
 }
 
 func readOOXML(ctx context.Context, data []byte, l Limits, out *textBuf, u *found) (string, error) {
+	// The archive's own directory: opc leaves out an entry whose name is not a
+	// part name.
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return "ooxml", err
+	}
+	u.entries(zr)
 	pkg, err := opc.Open(data, opc.Limits{
 		MaxPartBytes:         l.MaxPartBytes,
 		MaxPackageBytes:      l.MaxFileBytes,
@@ -394,7 +417,9 @@ func readOOXML(ctx context.Context, data []byte, l Limits, out *textBuf, u *foun
 	if err != nil {
 		return "ooxml", err
 	}
-	u.entries(pkg.Parts())
+	if err := u.declared(ctx, pkg); err != nil {
+		return "ooxml", err
+	}
 	o := ooxml{pkg, main}
 	switch ct := pkg.ContentType(main); {
 	case strings.Contains(ct, "wordprocessingml") || strings.Contains(ct, "ms-word"):
@@ -408,13 +433,13 @@ func readOOXML(ctx context.Context, data []byte, l Limits, out *textBuf, u *foun
 				names = append(names, parts[id])
 			}
 		}
-		return "docx", o.readParts(ctx, names, ooxmlRules, out)
+		return "docx", o.readParts(ctx, names, ooxmlRules, out, u)
 	case strings.Contains(ct, "presentationml") || strings.Contains(ct, "ms-powerpoint"):
 		names, err := o.ordered(ctx, "slide", "sldId")
 		if err != nil {
 			return "pptx", err
 		}
-		return "pptx", o.readParts(ctx, names, ooxmlRules, out)
+		return "pptx", o.readParts(ctx, names, ooxmlRules, out, u)
 	case strings.Contains(ct, "spreadsheetml") || strings.Contains(ct, "ms-excel"):
 		return "xlsx", o.readWorkbook(ctx, l, out, u)
 	}

@@ -242,7 +242,7 @@ func TestEveryDamageToAPackageIsRefused(t *testing.T) {
 func TestTheTextIsExactlyThis(t *testing.T) {
 	ctx := context.Background()
 	out := &textBuf{max: 100}
-	if err := ooxmlRules.read(ctx, []byte("<p><t>a</t></p>"), out); err != nil || out.String() != " a " {
+	if err := ooxmlRules.read(ctx, []byte("<p><t>a</t></p>"), out, &found{}); err != nil || out.String() != " a " {
 		t.Errorf("%q %v", out.String(), err)
 	}
 	p, err := opc.Open(pkg(t, "xl/b.xml", "spreadsheetml.sheet.main+xml", "<w/>", []string{"worksheet s.xml"},
