@@ -112,8 +112,8 @@ func TestMorePixelsBeatMoreBytes(t *testing.T) {
 		t.Fatalf("the smaller picture must have more bytes: %+v", g.Files)
 	}
 	wantKeeper(t, g, "big.jpg", ReasonPixels, "640x640 vs 320x320")
-	if !slices.Contains(g.Reason.Caveats, "another member is compressed less than the kept one") ||
-		!slices.Contains(g.Reason.Caveats, pixelCriterion.caveat) {
+	if !hasCaveat(g, "another member does better on JPEG quantisation than the kept one") ||
+		!hasCaveat(g, upscaleCaveat) {
 		t.Errorf("caveats = %q", g.Reason.Caveats)
 	}
 }
@@ -243,6 +243,11 @@ func TestEachCriterionDecidesWhenTheOnesBeforeItTie(t *testing.T) {
 		{"audio", ReasonBitrate, "mp3 128 kbit/s vs mp3 64 kbit/s", audio(func(p *Properties) { p.Bitrate = 64000 }), audio(same)},
 		{"audio", ReasonSampleRate, "96000 Hz vs 44100 Hz", pcm(same), pcm(func(p *Properties) { p.SampleRate = 96000 })},
 		{"audio", ReasonBitDepth, "24-bit vs 16-bit", pcm(same), pcm(func(p *Properties) { p.BitDepth = 24 })},
+		// The efficiency ordering: AAC and Opus stand for more than MP3.
+		{"audio", ReasonBitrate, "mp4a 100 kbit/s vs mp3 120 kbit/s",
+			audio(func(p *Properties) { p.Bitrate = 120000 }), audio(func(p *Properties) { p.Codec, p.Bitrate = "mp4a", 100000 })},
+		{"audio", ReasonBitrate, "Opus 90 kbit/s vs mp3 128 kbit/s",
+			audio(same), audio(func(p *Properties) { p.Codec, p.Bitrate = "Opus", 90000 })},
 	} {
 		g := ranked(c.kind, nil, c.worse, c.better)
 		if g.Files[0].Path != "b" || g.Reason.Code != c.code || !strings.Contains(g.Reason.Text, c.text) {
@@ -252,7 +257,8 @@ func TestEachCriterionDecidesWhenTheOnesBeforeItTie(t *testing.T) {
 }
 
 func TestWhatCannotBeReadKeepsTheOrderItHad(t *testing.T) {
-	known := &Properties{Width: 10, Height: 10, Codec: "png", Compression: "lossless", Color: "color", BitDepth: 8}
+	known := &Properties{Width: 10, Height: 10, Codec: "png", Compression: "lossless", Color: "color", BitDepth: 8,
+		Frames: 1, Transparency: "none"}
 	g := ranked("near", []int64{200, 100}, nil, known)
 	if g.Files[0].Path != "a" || g.Reason.Code != ReasonUnknown || !strings.Contains(g.Reason.Text, "dimensions") {
 		t.Errorf("unreadable member: first %s, %+v", g.Files[0].Path, g.Reason)

@@ -77,17 +77,33 @@ dupeGuru's [reprioritize](https://dupeguru.voltaicideas.net/help/en/reprioritize
 | group | criteria, in order |
 |---|---|
 | identical bytes | nothing to compare: largest, then first path |
-| same picture | pixel count; colour over grey; lossless, then lossy, then palette; finer JPEG quantisation; bit depth |
-| same video | full length (within 2 %, at least 0.5 s) over an excerpt; pixel count; bitrate weighted by codec (AVC 1, HEVC 1.5); frame rate |
-| same recording | full length; lossless over lossy; channels; bitrate weighted by codec (MP3 1, AAC 1.3, Opus 1.5); sample rate; bit depth |
+| same picture | animation over still; transparent pixels over none; pixel count; colour over grey; truecolour lossless over lossy and palette; finer JPEG quantisation; bit depth |
+| same video | full length over an excerpt; a sound track over none; pixel count; bitrate weighted by codec (AVC 1, HEVC 1.5); frame rate |
+| same recording | full length; channels; sample rate up to 44.1 kHz; lossless over lossy; bitrate weighted by codec (MP3 1, AAC 1.3, Opus 1.5); bit depth; sample rate above 44.1 kHz |
 
 Members equal on every criterion stay largest first, then by path.
+
+- **Full length** is within 2 % of the longest member, at least 0.5 s and at
+  most 2 s. Encoders pad by fractions of a second and a cut on a key frame moves
+  by a second or two; 2 % alone would hide 144 s of a two-hour film.
+- **Pixel counts** within 1 % of the largest member are equal (a 1080-line video
+  stored as 1088 lines is 0.74 % more).
+- **Colour** and **transparency** are what the pixels show: a grey picture saved
+  as RGB is grey. Pictures that need it are decoded for this, up to 128 million
+  pixels; above that the property is unknown.
+- **Palette and lossy** tie on compression: a JPEG may have been made from a GIF
+  and a GIF from a JPEG. A palette file ties the finest JPEG of the group, and
+  the report says the two were not compared.
 
 A criterion is used only when it can be read for **every** member of the group.
 A format or codec this tool does not know is *unknown*, never worst: the
 criterion that needs it is left out for the whole group, and the report says so.
-When nothing decides and something was unreadable, the order is by size then
-path and the reason is `unknown`.
+So one unreadable member can change the order of the others. When nothing
+decides and something was unreadable, the order is by size then path and the
+reason is `unknown`.
+
+When another member does better than the kept one on a criterion that did not
+decide, a `note:` names it and gives both values.
 
 The codec weights are a convention for ordering, not a measurement of your
 files. [Published figures](https://en.wikipedia.org/wiki/High_Efficiency_Video_Coding)
@@ -96,12 +112,21 @@ tool's own choice.
 
 ### What it cannot tell
 
-Everything above is read from headers and sample tables, so:
+Ranking reads what a file declares, plus the pixels for colour and
+transparency, so:
 
 - an **upscaled** picture or video has more pixels and wins;
 - a PNG or FLAC **made from a lossy file** counts as lossless;
 - a **re-encode** at a finer quantisation or a higher bitrate wins;
-- upmixed, upsampled and frame-interpolated copies win on those criteria.
+- upmixed, upsampled and frame-interpolated copies win on those criteria;
+- a **declared duration** longer than what the file holds is believed;
+- a **silent sound track** counts as sound;
+- between a palette file and a lossy one, which came from the other is unknown;
+- only the first frame of an animation is checked for colour.
+
+To rank an audio or video track, its samples are read into memory (one file per
+worker): the container library has no call that sums their sizes from the
+tables alone.
 
 The report prints the matching `note:` beside the choice. There is no upscaling
 detector: the re-sampling method of
