@@ -187,12 +187,17 @@ func fetchCorpus(ctx context.Context, dir string, perSet int, log io.Writer) err
 			time.Sleep(pause)
 		}
 	}
-	b, err := json.MarshalIndent(all, "", "  ")
+	fmt.Fprintf(log, "tune %d, held-out %d\n", count["tune"], count["held"])
+	return writeJSON(filepath.Join(dir, "manifest.json"), all)
+}
+
+// writeJSON leaves no file behind for a value that cannot be written.
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(log, "tune %d, held-out %d\n", count["tune"], count["held"])
-	return os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0o644)
+	return os.WriteFile(path, b, 0o644)
 }
 
 func stripTags(s string) string {
@@ -215,14 +220,14 @@ func stripTags(s string) string {
 func keep(data []byte, path string) (int, int, string, error) {
 	cfg, _, err := image.DecodeConfig(strings.NewReader(string(data)))
 	if err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", fmt.Errorf("reading the header: %w", err)
 	}
 	if cfg.Width*cfg.Height > 40_000_000 {
 		return 0, 0, "", errors.New("too large to decode")
 	}
 	src, _, err := image.Decode(strings.NewReader(string(data)))
 	if err != nil {
-		return 0, 0, "", err
+		return 0, 0, "", fmt.Errorf("decoding the pixels: %w", err)
 	}
 	w, h := src.Bounds().Dx(), src.Bounds().Dy()
 	long := max(w, h)
