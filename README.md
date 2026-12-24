@@ -300,6 +300,23 @@ Limits (`document.DefaultLimits`, adjustable through
 - `--min-size` (1024 bytes) applies to documents and to identical files alike;
   lower it to include very small files.
 
+### Throughput
+
+`go test -run '^$' -bench . ./document`, one exclusive core of an AMD Ryzen 9
+7950X (linux/amd64, Go 1.27.5), generated documents of 2000 words:
+
+| step | time per document |
+|---|---|
+| read `.docx` | 0.63 ms |
+| read `.pptx` | 0.52 ms |
+| read `.odt` | 1.1 ms |
+| read PDF | 1.3 ms |
+| read `.xlsx` | 3.4 ms |
+| fingerprint and compare (1000 documents) | 0.40 ms |
+
+The generated files are small and simple; real ones carry styles and images.
+No other tool was measured against these figures.
+
 ## Single linkage, and what it costs
 
 Near-duplicates are clustered by union-find, shared by all three perceptual
