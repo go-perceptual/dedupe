@@ -106,10 +106,17 @@ func TestTheVerdictWhenNothingWasComparedByContent(t *testing.T) {
 	}
 }
 
+// The library refuses these values too, but in the words of its Options. The
+// command must answer in the words of the flag the user typed.
 func TestTheDocumentFlagsAreValidated(t *testing.T) {
-	for _, args := range [][]string{{"--document-threshold", "0"}, {"--containment-threshold", "2"}, {"--only", "text"}} {
-		if _, err := runCLI(t, append([]string{t.TempDir()}, args...)...); err == nil {
-			t.Errorf("%v was accepted", args)
+	for _, c := range []struct{ flag, value, want string }{
+		{"--document-threshold", "0", "--document-threshold must be above 0 and at most 1, got 0"},
+		{"--containment-threshold", "2", "--containment-threshold must be above 0 and at most 1, got 2"},
+		{"--only", "text", `--only must be image, audio, video or document, got "text"`},
+	} {
+		_, err := runCLI(t, t.TempDir(), c.flag, c.value)
+		if err == nil || err.Error() != c.want {
+			t.Errorf("%s %s: got %v, want %q", c.flag, c.value, err, c.want)
 		}
 	}
 }
