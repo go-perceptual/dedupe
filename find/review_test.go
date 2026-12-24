@@ -6,6 +6,7 @@ package find
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"image"
 	"image/color"
 	"image/gif"
@@ -472,19 +473,19 @@ func TestInspectPixelsRefusesWhatItCannotRead(t *testing.T) {
 	put(t, dir, "cut.png", whole[:len(whole)/2])
 	put(t, dir, "junk.png", []byte("not a picture"))
 	for _, n := range []string{"cut.png", "junk.png", "absent.png"} {
-		if a, c := inspectPixels(filepath.Join(dir, n)); a != "" || c != "" {
-			t.Errorf("%s: %q %q", n, a, c)
+		if a, c, err := inspectPixels(filepath.Join(dir, n)); a != "" || c != "" || err == nil {
+			t.Errorf("%s: %q %q %v", n, a, c, err)
 		}
 	}
 	old := maxInspectPixels
 	maxInspectPixels = 64*64 - 1
-	a, c := inspectPixels(filepath.Join(dir, "whole.png"))
+	a, c, err := inspectPixels(filepath.Join(dir, "whole.png"))
 	maxInspectPixels = old
-	if a != "" || c != "" {
-		t.Errorf("too large: %q %q", a, c)
+	if a != "" || c != "" || !errors.Is(err, errPictureSize) {
+		t.Errorf("too large: %q %q %v", a, c, err)
 	}
-	if a, c := inspectPixels(filepath.Join(dir, "whole.png")); a != "none" || c != "color" {
-		t.Errorf("whole: %q %q", a, c)
+	if a, c, err := inspectPixels(filepath.Join(dir, "whole.png")); a != "none" || c != "color" || err != nil {
+		t.Errorf("whole: %q %q %v", a, c, err)
 	}
 	if a, c := pixelsOf(struct{ image.Image }{disc(4)}); a != "" || c != "" {
 		t.Errorf("no RGBA64At: %q %q", a, c)

@@ -5,8 +5,10 @@ package find
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"image"
 	"io"
 	"os"
@@ -32,6 +34,8 @@ var maxInspectPixels = 1 << 27
 var (
 	errBadGIF = errors.New("not a readable GIF")
 	errBadPNG = errors.New("not a readable PNG")
+
+	errPictureSize = errors.New("no size, or too large to inspect")
 )
 
 // gifInfo counts the frames of a GIF without decoding any, and says whether the
@@ -71,7 +75,7 @@ func gifInfo(r io.Reader) (frames int, transparent bool, err error) {
 	for frames < maxGIFFrames {
 		kind, err := b.ReadByte()
 		if err != nil {
-			return frames, transparent, errBadGIF
+			return frames, transparent, fmt.Errorf("%w: %w", errBadGIF, err)
 		}
 		switch kind {
 		case 0x3b: // trailer
@@ -134,7 +138,7 @@ func pngInfo(r io.Reader) (frames int, transparency bool, err error) {
 				return 0, false, errBadPNG
 			}
 			if _, err := io.ReadFull(b, n[:]); err != nil {
-				return 0, false, errBadPNG
+				return 0, false, fmt.Errorf("%w: %w", errBadPNG, err)
 			}
 			frames = int(binary.BigEndian.Uint32(n[:]) & (1<<31 - 1))
 			rest -= 4
@@ -147,25 +151,37 @@ func pngInfo(r io.Reader) (frames int, transparency bool, err error) {
 }
 
 // inspectPixels decodes a picture (the first frame of an animation) and says
-// whether any pixel is not opaque and whether it shows colour. "" is unknown.
-func inspectPixels(path string) (transparency, content string) {
+// whether any pixel is not opaque and whether it shows colour. "" is unknown,
+// and err says why.
+func inspectPixels(path string) (transparency, content string, err error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return "", ""
+		return "", "", err
 	}
 	defer file.Close()
-	cfg, _, err := image.DecodeConfig(file)
-	if err != nil || cfg.Height <= 0 || cfg.Width > maxInspectPixels/cfg.Height {
-		return "", ""
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return "", ""
-	}
-	img, _, err := image.Decode(file)
+	img, err := decodeBounded(file)
 	if err != nil {
-		return "", ""
+		return "", "", err
 	}
-	return pixelsOf(img)
+	transparency, content = pixelsOf(img)
+	return transparency, content, nil
+}
+
+// decodeBounded decodes a picture of at most maxInspectPixels, which its header
+// is asked about first.
+func decodeBounded(r io.ReadSeeker) (image.Image, error) {
+	cfg, _, err := image.DecodeConfig(r)
+	if err != nil || cfg.Height <= 0 || cfg.Width > maxInspectPixels/cfg.Height {
+		return nil, cmp.Or(err, errPictureSize)
+	}
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	img, _, err := image.Decode(r)
+	if err != nil {
+		return nil, err
+	}
+	return img, nil
 }
 
 func pixelsOf(img image.Image) (transparency, content string) {

@@ -610,7 +610,7 @@ func inspectAll(ctx context.Context, groups []Group, props map[string]*Propertie
 	}
 	found := measureAll(ctx, todo, workers, func(f File) *Properties {
 		var p Properties
-		p.Transparency, p.ColorContent = inspectPixels(f.Path)
+		p.Transparency, p.ColorContent, _ = inspectPixels(f.Path) // "" is unknown
 		return &p
 	})
 	for path, q := range found {
