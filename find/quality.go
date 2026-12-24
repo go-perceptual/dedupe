@@ -59,6 +59,9 @@ type Properties struct {
 	Compression string `json:"compression,omitempty"`
 	// Color is "color", "gray" or "palette", for a picture.
 	Color string `json:"color,omitempty"`
+	// Indexed says the file stores indices into a palette, a palette of greys
+	// included: Color then says whether it is grey.
+	Indexed bool `json:"indexed,omitempty"`
 	// BitDepth is the bits per sample.
 	BitDepth int `json:"bitDepth,omitempty"`
 	// JPEGQuantSum is the sum of the first component's quantiser steps: a
@@ -89,6 +92,10 @@ type Properties struct {
 
 	// mayBeTransparent: the header allows transparency, so only the pixels tell.
 	mayBeTransparent bool
+	// colorUnread: the pixels were asked for their colour and could not say.
+	colorUnread bool
+	// framesAtLeast: the file is damaged, and Frames counts what could be read.
+	framesAtLeast bool
 }
 
 // The codes of Reason.Code.
@@ -110,6 +117,7 @@ const (
 	ReasonSize             = "size"              // measured equal: larger file
 	ReasonPath             = "path"              // equal in all: first path
 	ReasonUnknown          = "unknown"           // could not be told: order by size
+	ReasonUndecided        = "undecided"         // measures disagree: keep nothing
 )
 
 // Reason says why a group's first file is first, against the second.
@@ -133,6 +141,12 @@ type criterion struct {
 	// comparable says whether the two values mean the same thing, when it is
 	// not always so: a caveat must not compare what cannot be.
 	comparable func(a, b *Properties) bool
+	// feature marks something a copy holds or has more of, whose loss cannot be
+	// weighed against the other criteria; see conflict.
+	feature bool
+	// clear says whether a is so much better than b that a feature of b does not
+	// settle which of the two is wanted. nil: never.
+	clear func(a, b *Properties) bool
 }
 
 // rankers gives the ordered criteria of each kind of group. A kind that is not
@@ -169,6 +183,7 @@ func pixelCriterion(members []*Properties) criterion {
 	}
 	return criterion{
 		code: ReasonPixels, name: "dimensions", caveat: upscaleCaveat,
+		clear: twice(area), // "far fewer pixels": at most half
 		value: func(p *Properties) (float64, bool) {
 			v := area(p)
 			if v >= largest*(1-pixelTolerance) {
@@ -185,7 +200,7 @@ func pixelCriterion(members []*Properties) criterion {
 // presence is a criterion on something a file holds or does not: yes before no.
 func presence(code, name, caveat string, get func(*Properties) (has, known bool), text func(a, b *Properties) string) criterion {
 	return criterion{
-		code: code, name: name, caveat: caveat, text: text,
+		code: code, name: name, caveat: caveat, text: text, feature: true,
 		value: func(p *Properties) (float64, bool) {
 			has, known := get(p)
 			if has {
@@ -214,6 +229,8 @@ var bitDepthCriterion = criterion{
 // else what the declared type allows. "" is unknown.
 func colourOf(p *Properties) string {
 	switch {
+	case p.colorUnread:
+		return ""
 	case p.ColorContent != "":
 		return p.ColorContent
 	case p.Color == "palette":
@@ -227,7 +244,7 @@ func holds(members []*Properties, is func(*Properties) bool) bool {
 	return slices.ContainsFunc(members, func(p *Properties) bool { return p != nil && is(p) })
 }
 
-func isPalette(p *Properties) bool { return p.Color == "palette" }
+func isPalette(p *Properties) bool { return p.Indexed || p.Color == "palette" }
 func isLossy(p *Properties) bool   { return p.Compression == "lossy" }
 
 // paletteAgainstLossy: the group holds both an indexed file and a lossy one.
@@ -248,11 +265,26 @@ func imageCriteria(members []*Properties) []criterion {
 			finest = max(finest, -float64(p.JPEGQuantSum))
 		}
 	}
+	lossless := func(p *Properties) (float64, bool) {
+		if isPalette(p) || isLossy(p) {
+			return 0, true
+		}
+		return 1, p.Compression == "lossless"
+	}
 	return []criterion{
 		// What a copy has lost comes first: no number of pixels brings it back.
 		presence(ReasonAnimation, "animation", "",
 			func(p *Properties) (bool, bool) { return p.Frames > 1, p.Frames > 0 },
 			func(a, b *Properties) string { return fmt.Sprintf("%d frames vs %d", a.Frames, b.Frames) }),
+		// A cut animation has lost frames, as a still has.
+		{
+			code: ReasonAnimation, name: "frame count", feature: true,
+			caveat: "a duplicated or padded frame is not detected",
+			value: func(p *Properties) (float64, bool) {
+				return float64(p.Frames), p.Frames > 0 && !p.framesAtLeast
+			},
+			text: func(a, b *Properties) string { return fmt.Sprintf("%d frames vs %d", a.Frames, b.Frames) },
+		},
 		presence(ReasonTransparency, "transparency", "",
 			func(p *Properties) (bool, bool) { return p.Transparency == "used", p.Transparency != "" },
 			func(a, b *Properties) string { return "transparent pixels vs none" }),
@@ -263,13 +295,9 @@ func imageCriteria(members []*Properties) []criterion {
 		{
 			code: ReasonCompression, name: "compression",
 			caveat: "a lossless file made from a lossy one is not detected",
-			value: func(p *Properties) (float64, bool) {
-				if isPalette(p) || isLossy(p) {
-					return 0, true
-				}
-				return 1, p.Compression == "lossless"
-			},
-			text: func(a, b *Properties) string { return describeImage(a) + " vs " + describeImage(b) },
+			value:  lossless,
+			clear:  clearlyOver(lossless),
+			text:   func(a, b *Properties) string { return describeImage(a) + " vs " + describeImage(b) },
 		},
 		{
 			code: ReasonJPEGQuantisation, name: "JPEG quantisation",
@@ -296,7 +324,7 @@ func imageCriteria(members []*Properties) []criterion {
 }
 
 func describeImage(p *Properties) string {
-	if p.Color == "palette" {
+	if isPalette(p) {
 		return "palette " + p.Codec
 	}
 	return p.Compression + " " + p.Codec
@@ -324,15 +352,17 @@ func durationCriterion(members []*Properties) criterion {
 			longest = max(longest, p.Duration)
 		}
 	}
+	full := func(p *Properties) (float64, bool) {
+		if p.Duration >= longest-math.Max(0.5, math.Min(2, 0.02*longest)) {
+			return 1, p.Duration > 0
+		}
+		return 0, p.Duration > 0
+	}
 	return criterion{
 		code: ReasonDuration, name: "duration",
 		caveat: "the duration is what each file declares, and a file can declare more than it holds",
-		value: func(p *Properties) (float64, bool) {
-			if p.Duration >= longest-math.Max(0.5, math.Min(2, 0.02*longest)) {
-				return 1, p.Duration > 0
-			}
-			return 0, p.Duration > 0
-		},
+		value:  full,
+		clear:  clearlyOver(full),
 		text: func(a, b *Properties) string {
 			return fmt.Sprintf("full length: %.1f s vs %.1f s", a.Duration, b.Duration)
 		},
@@ -406,23 +436,28 @@ func audioCriteria(members []*Properties) []criterion {
 	audible.value = func(p *Properties) (float64, bool) {
 		return float64(min(p.SampleRate, 44100)), p.SampleRate > 0
 	}
+	audible.clear = twice(func(p *Properties) float64 { return float64(min(p.SampleRate, 44100)) })
+	channels := number(ReasonChannels, "channels", "channel(s)", "an upmixed recording is not detected",
+		func(p *Properties) int { return p.Channels })
+	channels.feature = true
+	lossless := func(p *Properties) (float64, bool) {
+		if p.Compression == "lossless" {
+			return 1, true
+		}
+		return 0, p.Compression == "lossy"
+	}
 	above := number(ReasonSampleRate, "sample rate above 44.1 kHz", "Hz", "an upsampled recording is not detected",
 		func(p *Properties) int { return p.SampleRate })
 	above.comparable = func(a, b *Properties) bool { return a.SampleRate >= 44100 && b.SampleRate >= 44100 }
 	return []criterion{
 		durationCriterion(members),
-		number(ReasonChannels, "channels", "channel(s)", "an upmixed recording is not detected",
-			func(p *Properties) int { return p.Channels }),
+		channels,
 		audible,
 		{
 			code: ReasonCompression, name: "compression",
 			caveat: "a lossless file made from a lossy one is not detected",
-			value: func(p *Properties) (float64, bool) {
-				if p.Compression == "lossless" {
-					return 1, true
-				}
-				return 0, p.Compression == "lossy"
-			},
+			value:  lossless,
+			clear:  clearlyOver(lossless),
 			text: func(a, b *Properties) string {
 				return a.Compression + " " + a.Codec + " vs " + b.Compression + " " + b.Codec
 			},
@@ -433,7 +468,8 @@ func audioCriteria(members []*Properties) []criterion {
 	}
 }
 
-// rank reorders g.Files best first and sets g.Reason.
+// rank reorders g.Files best first and sets g.Reason, which is ReasonUndecided
+// when the first one must not be proposed.
 //
 // ⛔ A criterion counts only when it is known for EVERY member. Skipping it
 // for one pair and applying it to another would make the order depend on which
@@ -479,7 +515,10 @@ func rank(g *Group, criteria []criterion) {
 	}
 
 	var r Reason
+	both := conflict(g.Files, usable)
 	switch {
+	case both != "":
+		r = Reason{Code: ReasonUndecided, Text: both}
 	case decided >= 0:
 		c := usable[decided]
 		r = Reason{Code: c.code, Text: c.text(best.Properties, next.Properties)}
@@ -495,7 +534,9 @@ func rank(g *Group, criteria []criterion) {
 	default:
 		r = Reason{Code: ReasonPath, Text: "measured properties and size equal; first path in order"}
 	}
-	r.Caveats = append(r.Caveats, betterElsewhere(g.Files, usable)...)
+	if both == "" {
+		r.Caveats = append(r.Caveats, betterElsewhere(g.Files, usable)...)
+	}
 	for _, name := range unknown {
 		r.Caveats = append(r.Caveats, name+" not compared: unknown for some files")
 	}
@@ -584,22 +625,19 @@ func rankResult(ctx context.Context, res *Result, workers int) {
 }
 
 // inspectAll decodes the pictures whose pixels alone can tell what the ranking
-// needs: those that may be transparent, and, in a group where some are declared
-// grey, those declared otherwise. The others are not decoded again.
+// needs: those that may be transparent, and those not declared grey, which may
+// hold a grey picture all the same. Each decode is bounded by maxInspectPixels.
 func inspectAll(ctx context.Context, groups []Group, props map[string]*Properties, workers int) {
 	var todo []File
 	colour := map[string]bool{} // files whose colour content is asked for
 	seen := map[string]bool{}
 	for _, g := range groups {
-		grey := slices.ContainsFunc(g.Files, func(f File) bool {
-			return props[f.Path] != nil && props[f.Path].Color == "gray"
-		})
 		for _, f := range g.Files {
 			p := props[f.Path]
 			if p == nil {
 				continue
 			}
-			if grey && p.Color != "gray" {
+			if p.Color != "gray" {
 				colour[f.Path] = true
 			}
 			if !seen[f.Path] && (p.mayBeTransparent || colour[f.Path]) {
@@ -619,11 +657,10 @@ func inspectAll(ctx context.Context, groups []Group, props map[string]*Propertie
 			p.Transparency = q.Transparency
 		}
 		if colour[path] {
-			// Unreadable pixels leave the declared type unproven: unknown.
+			// Unreadable pixels leave the declared type unproven: unknown. The
+			// declared type stays: compression is ranked by it.
 			p.ColorContent = q.ColorContent
-			if q.ColorContent == "" {
-				p.Color = ""
-			}
+			p.colorUnread = q.ColorContent == ""
 		}
 	}
 }
@@ -681,6 +718,7 @@ func gifProperties(r io.Reader, p *Properties) {
 		return
 	}
 	p.Frames, p.mayBeTransparent = frames, transparent
+	p.framesAtLeast = err != nil
 	if !transparent {
 		p.Transparency = "none"
 	}
@@ -697,6 +735,7 @@ func measureImage(path string) *Properties {
 		return nil
 	}
 	p := &Properties{Width: cfg.Width, Height: cfg.Height, Codec: format, Color: colorOf(cfg.ColorModel)}
+	_, p.Indexed = cfg.ColorModel.(color.Palette)
 	if read := imageHeaders[format]; read != nil {
 		if _, err := file.Seek(0, io.SeekStart); err == nil {
 			read(file, p)
@@ -793,10 +832,7 @@ func measureTrack(path string, first func(*container.Reader) (uint32, error)) *P
 		Compression: compressionOf(cfg.Codec),
 	}
 	if cfg.Kind == container.Video {
-		p.Sound = "none"
-		if len(r.File().AudioTracks()) > 0 {
-			p.Sound = "yes"
-		}
+		p.Sound = soundOf(r.File())
 	}
 	samples, err := r.Samples(id)
 	if err != nil {
@@ -804,6 +840,20 @@ func measureTrack(path string, first func(*container.Reader) (uint32, error)) *P
 	}
 	measureSamples(p, cfg, samples)
 	return p
+}
+
+// soundOf says whether a video has sound. ⛔ go-avkit's MPEG-TS reader lists
+// only the elementary streams it can hand over (LATM AAC, DTS or Opus are left
+// out, without a trace), so a transport stream that lists no sound is unknown,
+// never silent.
+func soundOf(f *container.File) string {
+	switch {
+	case len(f.AudioTracks()) > 0:
+		return "yes"
+	case f.Format == "mpegts":
+		return ""
+	}
+	return "none"
 }
 
 // The codecs that keep every sample, and those that do not. A codec in neither
@@ -848,10 +898,25 @@ func measureSamples(p *Properties, cfg container.TrackConfig, samples []containe
 	case "ipcm", "fpcm", "raw ":
 		// The width is derived as media does: valid while a duration counts
 		// frames.
-		if ch := int64(cfg.Channels); ch > 0 && int(cfg.Timescale) == cfg.SampleRate && ticks > 0 && bytes%(ticks*ch) == 0 {
-			p.BitDepth = int(8 * bytes / (ticks * ch))
+		if ch := int64(cfg.Channels); ch > 0 && int(cfg.Timescale) == cfg.SampleRate && ticks > 0 {
+			p.BitDepth = pcmBitDepth(bytes, ticks, ch)
 		}
 	}
+}
+
+// pcmBitDepth is the width of one sample of one channel, from the bytes that
+// hold ticks frames of ch channels; 0 when they do not hold a whole number of
+// bytes each, or more than a 64-bit sample. ticks and ch are positive and come
+// from the file, so their product is bounded before it is taken: it can wrap,
+// to zero.
+func pcmBitDepth(bytes, ticks, ch int64) int {
+	if ticks > math.MaxInt64/ch || bytes%(ticks*ch) != 0 {
+		return 0
+	}
+	if width := bytes / (ticks * ch); width <= 8 {
+		return int(8 * width)
+	}
+	return 0
 }
 
 // flacBitDepth reads bits per sample from a FLAC STREAMINFO, given either the

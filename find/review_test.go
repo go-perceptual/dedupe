@@ -179,9 +179,12 @@ func TestAGreyOriginalBeatsAColourJPEGOfIt(t *testing.T) {
 
 func TestAColourPhotoBeatsAGreyCopyOfIt(t *testing.T) {
 	photo := jpegBytes(t, disc(320), 85)
-	copied := pngBytes(t, grey(320, 8))
-	g := keeperOfPair(t, "a.jpg", photo, "b.png", copied)
+	copied := jpegBytes(t, grey(320, 8), 85)
+	g := keeperOfPair(t, "a.jpg", photo, "b.jpg", padJPEG(copied, len(photo)+1000))
 	wantKeeper(t, g, "a.jpg", ReasonColor, "color vs gray")
+	// A lossless grey copy points the other way.
+	g = keeperOfPair(t, "a.jpg", photo, "b.png", pngBytes(t, grey(320, 8)))
+	wantUndecided(t, g, "color vs gray", "lossless png vs lossy jpeg")
 }
 
 // One pixel row more is the same size.
@@ -500,7 +503,7 @@ func TestInspectPixelsRefusesWhatItCannotRead(t *testing.T) {
 		grp[0].Files[1].Path: {Color: "gray"},
 	}
 	inspectAll(t.Context(), grp, props, 1)
-	if p := props[grp[0].Files[0].Path]; p.Color != "" || colourOf(p) != "" {
+	if p := props[grp[0].Files[0].Path]; colourOf(p) != "" {
 		t.Errorf("unreadable: %+v", p)
 	}
 }

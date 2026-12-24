@@ -181,6 +181,7 @@ func run(cmd *cobra.Command, roots []string, asJSON bool, o find.Options) error 
 
 func report(w interface{ Write([]byte) (int, error) }, exact, near, audio, video []Group) {
 	var total int64
+	undecided := 0
 
 	section := func(title string, groups []Group, detail func(Group) string) {
 		if len(groups) == 0 {
@@ -190,11 +191,16 @@ func report(w interface{ Write([]byte) (int, error) }, exact, near, audio, video
 		for _, g := range groups {
 			fmt.Fprintf(w, "  %s recoverable%s\n", bytesOf(g.Recoverable()), detail(g))
 			for i, f := range g.Files {
-				fmt.Fprintf(w, "    %s %s (%s)\n", keepOrDrop(i), f.Path, bytesOf(f.Size))
+				fmt.Fprintf(w, "    %s %s (%s)\n", keepOrDrop(g, i), f.Path, bytesOf(f.Size))
+			}
+			why := "why keep"
+			if g.Undecided() {
+				why = "why nothing is kept"
+				undecided++
 			}
 			// A hand-built Group may carry no reason.
 			if g.Reason.Text != "" {
-				fmt.Fprintf(w, "    why keep: %s\n", g.Reason.Text)
+				fmt.Fprintf(w, "    %s: %s\n", why, g.Reason.Text)
 			}
 			for _, c := range g.Reason.Caveats {
 				fmt.Fprintf(w, "    note: %s\n", c)
@@ -219,13 +225,19 @@ func report(w interface{ Write([]byte) (int, error) }, exact, near, audio, video
 		return
 	}
 	fmt.Fprintf(w, "\n%s recoverable in total, keeping the first of each group\n", bytesOf(total))
+	if undecided > 0 {
+		fmt.Fprintf(w, "%d group(s) undecided (marked ?): no file suggested, nothing counted as recoverable\n", undecided)
+	}
 	fmt.Fprintln(w, "dedupe changes nothing on disk: this is a list to act on, not an action.")
 }
 
 // keepOrDrop marks the member this tool would keep. It is advice, printed
-// beside every path, never applied.
-func keepOrDrop(i int) string {
-	if i == 0 {
+// beside every path, never applied. In an undecided group no member is marked.
+func keepOrDrop(g Group, i int) string {
+	switch {
+	case g.Undecided():
+		return "  ?  "
+	case i == 0:
 		return "keep "
 	}
 	return "  dup"

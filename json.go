@@ -29,7 +29,10 @@ type jsonGroup struct {
 	Score       float64     `json:"score,omitempty"`
 	Recoverable int64       `json:"recoverable"`
 	Reason      find.Reason `json:"reason"`
-	Files       []jsonFile  `json:"files"`
+	// Undecided is true when no file of the group is suggested: every keep is
+	// then false and recoverable is 0.
+	Undecided bool       `json:"undecided,omitempty"`
+	Files     []jsonFile `json:"files"`
 }
 
 type jsonFile struct {
@@ -50,11 +53,11 @@ func writeJSON(w io.Writer, res find.Result) error {
 		for _, g := range groups {
 			j := jsonGroup{
 				Kind: g.Kind, Distance: g.Distance, Score: g.Score,
-				Recoverable: g.Recoverable(), Reason: g.Reason,
+				Recoverable: g.Recoverable(), Reason: g.Reason, Undecided: g.Undecided(),
 			}
 			for i, f := range g.Files {
 				j.Files = append(j.Files, jsonFile{
-					Path: f.Path, Size: f.Size, Media: f.Media, Keep: i == 0, Properties: f.Properties,
+					Path: f.Path, Size: f.Size, Media: f.Media, Keep: i == 0 && !g.Undecided(), Properties: f.Properties,
 				})
 			}
 			out.Groups = append(out.Groups, j)

@@ -191,17 +191,20 @@ func pixelsOf(img image.Image) (transparency, content string) {
 	}
 	bounds := m.Bounds()
 	transparency, content = "none", "gray"
-	coloured, limit := 0, bounds.Dx()*bounds.Dy()/colorShare
+	coloured, seeThrough, limit := 0, 0, bounds.Dx()*bounds.Dy()/colorShare
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		for x := bounds.Min.X; x < bounds.Max.X; x++ {
 			c := m.RGBA64At(x, y)
-			if c.A != 0xffff {
-				transparency = "used"
+			if c.A < 0xffff-colorSpread {
+				seeThrough++
 			}
 			if max(c.R, c.G, c.B)-min(c.R, c.G, c.B) > colorSpread {
 				coloured++
 			}
 		}
+	}
+	if seeThrough > limit {
+		transparency = "used"
 	}
 	if coloured > limit {
 		content = "color"

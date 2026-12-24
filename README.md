@@ -61,8 +61,9 @@ buys an answer about the tree rather than about its naming conventions.
 
 ## Which copy is kept
 
-The first file of each group, marked `keep`, is the best one on what the files
-declare, and the report says why:
+The first file of each group, marked `keep`, is the best one on what was read
+from the files, and the report says why. Some groups get no `keep`: see
+*When nothing is kept*.
 
 ```
     keep  holiday.png (6.1 MB)
@@ -77,7 +78,7 @@ dupeGuru's [reprioritize](https://dupeguru.voltaicideas.net/help/en/reprioritize
 | group | criteria, in order |
 |---|---|
 | identical bytes | nothing to compare: largest, then first path |
-| same picture | animation over still; transparent pixels over none; pixel count; colour over grey; truecolour lossless over lossy and palette; finer JPEG quantisation; bit depth |
+| same picture | animation over still; more frames; transparent pixels over none; pixel count; colour over grey; truecolour lossless over lossy and palette; finer JPEG quantisation; bit depth |
 | same video | full length over an excerpt; a sound track over none; pixel count; bitrate weighted by codec (AVC 1, HEVC 1.5); frame rate |
 | same recording | full length; channels; sample rate up to 44.1 kHz; lossless over lossy; bitrate weighted by codec (MP3 1, AAC 1.3, Opus 1.5); bit depth; sample rate above 44.1 kHz |
 
@@ -89,11 +90,31 @@ Members equal on every criterion stay largest first, then by path.
 - **Pixel counts** within 1 % of the largest member are equal (a 1080-line video
   stored as 1088 lines is 0.74 % more).
 - **Colour** and **transparency** are what the pixels show: a grey picture saved
-  as RGB is grey. Pictures that need it are decoded for this, up to 128 million
-  pixels; above that the property is unknown.
+  as RGB is grey, whatever it declares, and each needs more than one pixel in
+  ten thousand. Every member of a picture group that does not declare itself grey is
+  decoded for this, up to 128 million pixels; above that the property is unknown.
 - **Palette and lossy** tie on compression: a JPEG may have been made from a GIF
-  and a GIF from a JPEG. A palette file ties the finest JPEG of the group, and
-  the report says the two were not compared.
+  and a GIF from a JPEG. A palette file, greys included, ties the finest JPEG of
+  the group, and the report says the two were not compared.
+- The **frame count** of a damaged animation is not compared.
+- A video's **sound** is unknown, not absent, when an MPEG-TS lists no audio
+  track: the reader leaves out streams it cannot hand over (LATM AAC, DTS, Opus).
+
+### When nothing is kept
+
+Holding something (animation and its frames, transparency, colour, sound,
+channels) proves a copy better only when nothing points the other way. No file
+is proposed when
+
+- a member holds what the best-ranked one lacks, and ranks behind it on an
+  earlier criterion; or
+- the best-ranked member holds what another lacks, and that other one is
+  *clearly* better elsewhere: at most half the pixels, lossy against lossless,
+  shorter than full length, or half the audible sample rate.
+
+The report then marks every member `?`, gives both reasons, and counts nothing
+of the group as recoverable. In `--json` the group has `"undecided": true` and
+`"code": "undecided"`, and no file has `keep`.
 
 A criterion is used only when it can be read for **every** member of the group.
 A format or codec this tool does not know is *unknown*, never worst: the
@@ -122,7 +143,8 @@ transparency, so:
 - a **declared duration** longer than what the file holds is believed;
 - a **silent sound track** counts as sound;
 - between a palette file and a lossy one, which came from the other is unknown;
-- only the first frame of an animation is checked for colour.
+- only the first frame of an animation is checked for colour and transparency;
+- a **duplicated or padded frame** counts as a frame.
 
 To rank an audio or video track, its samples are read into memory (one file per
 worker): the container library has no call that sums their sizes from the
@@ -191,7 +213,8 @@ if err != nil {
 	return err // a missing root, an invalid option, or ctx cancelled
 }
 for _, g := range res.Exact { // also res.Near, res.Audio, res.Video
-	// g.Files[0] is the one to keep; g.Recoverable() is what the rest free.
+	// g.Files[0] is the one to keep, unless g.Undecided(): then none is
+	// proposed. g.Recoverable() is what the rest free (0 when undecided).
 	// g.Reason says why (Code, Text, Caveats); each File.Properties holds
 	// what was read from it (nil in an Exact group, which is not measured).
 }
