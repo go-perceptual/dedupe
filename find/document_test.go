@@ -11,7 +11,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-perceptual/dedupe/document"
 )
@@ -234,5 +237,44 @@ func TestDocumentThresholdsAreValidated(t *testing.T) {
 	o.DocumentResemblance, o.DocumentContainment = 0, 0
 	if err := o.Validate(); err != nil {
 		t.Error(err)
+	}
+}
+
+// deaf is an Extractor that never looks at its context.
+type deaf struct {
+	calls    atomic.Int32
+	release  chan struct{}
+	returned sync.WaitGroup
+}
+
+func (d *deaf) Match(head []byte) bool { return bytes.HasPrefix(head, []byte("%deaf")) }
+func (d *deaf) Format() string         { return "deaf" }
+func (d *deaf) Extract(context.Context, []byte, document.Limits) (string, error) {
+	d.calls.Add(1)
+	d.returned.Add(1)
+	defer d.returned.Done()
+	<-d.release
+	return "words", nil
+}
+
+func TestAScanFinishesWhenNoParserStops(t *testing.T) {
+	dir := t.TempDir()
+	const files = 12
+	for i := range files {
+		writeBytes(t, filepath.Join(dir, strconv.Itoa(i)), []byte("%deaf "+strings.Repeat("x", i)))
+	}
+	d := &deaf{release: make(chan struct{})}
+	defer d.returned.Wait()
+	defer close(d.release)
+	o := DefaultOptions()
+	o.MinSize = 1
+	o.Extractors = &[]document.Extractor{d}
+	o.DocumentLimits.Timeout = time.Millisecond
+	res, err := Find(context.Background(), []string{dir}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.NotCompared) != files || d.calls.Load() > 4 {
+		t.Fatalf("%d not compared, %d parsers started: %v", len(res.NotCompared), d.calls.Load(), res.NotCompared)
 	}
 }

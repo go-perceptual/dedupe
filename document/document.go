@@ -150,6 +150,10 @@ const unreadByPlugin = "whatever the plugged-in reader leaves out"
 // Read returns when l.Timeout or ctx ends, even if a parser which does not look
 // at its context is still working: that goroutine then runs on, and holds the
 // file's bytes, until the parser returns. Limits bound what it may allocate.
+//
+// At most 4 parsers are alive at once in the process, those given up on
+// included, and Read waits for a place. When parsers nobody waits for hold all
+// of them, the file is not opened and the error is a *NotCompared.
 func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (Document, error) {
 	l = l.orDefaults()
 	none := Document{}
@@ -199,8 +203,14 @@ func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (Docum
 	if info.Size() > l.MaxFileBytes {
 		return fail(refuse(format, "larger than %d bytes", l.MaxFileBytes))
 	}
+	// Before the file is loaded: with no parser to take it, it is not.
+	place, err := parsers.acquire(ctx)
+	if err != nil {
+		return fail(refuse(format, "%v", err))
+	}
 	data, err := io.ReadAll(io.LimitReader(io.MultiReader(&sliceReader{head}, f), l.MaxFileBytes+1))
 	if err != nil {
+		place.release()
 		return none, err
 	}
 
@@ -222,6 +232,7 @@ func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (Docum
 			if p := recover(); p != nil {
 				r = result{format: format, err: refuse(format, "the reader crashed: %v", p)}
 			}
+			place.release()
 			done <- r
 		}()
 		r.format = format
@@ -238,6 +249,7 @@ func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (Docum
 	select {
 	case r = <-done:
 	case <-ctx.Done():
+		place.abandon()
 		r = result{format: format, err: ctx.Err()}
 	}
 	if r.err != nil {
