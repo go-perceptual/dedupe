@@ -154,13 +154,30 @@ func TestTheOtherLimits(t *testing.T) {
 		"pages": {pdf(t, append(slices.Clone(sample), sample...), 30, ""), Limits{MaxPages: 1}, "pages"},
 		"parts": {docx(t, sample), Limits{MaxParts: 2}, "parts"},
 		"text":  {pdf(t, sample, 90, ""), Limits{MaxText: 100}, "limit"},
-		"time":  {docx(t, sample), Limits{Timeout: time.Nanosecond}, "longer than"},
 	} {
 		_, _, err := Read(context.Background(), write(t, "f", c.data), c.lim)
 		var nc *NotCompared
 		if !errors.As(err, &nc) || !strings.Contains(nc.Reason, c.want) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// stuck is a reader that only returns once its context is over. A tiny timeout
+// on a real reader is not a test: a coarse timer lets the reader finish first.
+type stuck struct{ plugin }
+
+func (stuck) Extract(ctx context.Context, _ []byte, _ Limits) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestTheTimeLimit(t *testing.T) {
+	path := write(t, "f", []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"))
+	_, _, err := Read(context.Background(), path, Limits{Timeout: time.Millisecond}, stuck{})
+	var nc *NotCompared
+	if !errors.As(err, &nc) || !strings.Contains(nc.Reason, "longer than") {
+		t.Errorf("%v", err)
 	}
 }
 
