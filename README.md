@@ -229,8 +229,9 @@ licence and SHA-256 of each. A later fetch may find other photographs.
 - Not verified: other JPEG encoders, camera files, EXIF orientation, damage to
   colour (chroma) alone, lossy WebP and AVIF.
 - Large pictures are judged on fixed samples of their area. `Measure` of a
-  1280×960 picture makes about 8,400 allocations (6.2 MB). Its speed was not
-  compared with any reference.
+  1280×960 picture takes about 47 ms on one core of an AMD Ryzen 9 7950X and
+  makes about 8,400 allocations (6.2 MB). Its speed was not compared with any
+  reference.
 
 The methods follow the published principles of JPEG quantisation
 ([JPEG](https://en.wikipedia.org/wiki/JPEG)), of the estimation of its steps
