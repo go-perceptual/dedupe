@@ -50,28 +50,26 @@ type slot struct {
 func (p *pool) acquire(ctx context.Context) (*slot, error) {
 	for {
 		p.mu.Lock()
-		if p.running < p.size {
-			p.running++
-			p.mu.Unlock()
-			return &slot{pool: p}, nil
-		}
-		changed := p.changed
-		var expired <-chan time.Time
-		if p.abandoned == p.size {
-			wait := p.grace - time.Since(p.stuck)
-			if wait <= 0 {
-				p.mu.Unlock()
-				return nil, errParsersStuck
+		if p.running == p.size {
+			changed := p.changed
+			var expired <-chan time.Time
+			if p.abandoned == p.size {
+				// Past the grace already, this fires at once.
+				expired = time.After(p.grace - time.Since(p.stuck))
 			}
-			expired = time.After(wait)
+			p.mu.Unlock()
+			select {
+			case <-changed:
+			case <-expired:
+				return nil, errParsersStuck
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			continue
 		}
+		p.running++
 		p.mu.Unlock()
-		select {
-		case <-changed:
-		case <-expired:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+		return &slot{pool: p}, nil
 	}
 }
 

@@ -2,10 +2,12 @@ package document
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/go-ooxml/opc"
 	"github.com/go-pdfkit/reader"
 )
 
@@ -102,6 +104,55 @@ func TestALookForDeclaredPartsStops(t *testing.T) {
 	}
 	if _, err := readOOXML(ctx, docx(t, []string{"a"}), DefaultLimits(), out, &u); err == nil {
 		t.Error("a cancelled read is not a read")
+	}
+	// The look itself stops, not only the text read after it.
+	p, err := opc.Open(docx(t, []string{"a"}), opc.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := u.declared(ctx, p); !errors.Is(err, context.Canceled) {
+		t.Errorf("declared: %v", err)
+	}
+}
+
+// A content type list that cannot be read is an error, not a crash.
+func TestADamagedContentTypeListIsAnError(t *testing.T) {
+	defer func() {
+		if p := recover(); p != nil {
+			t.Error("crashed:", p)
+		}
+	}()
+	data := zipOf(t, "[Content_Types].xml", "<Types></x>", "word/document.xml", "<a/>")
+	var u found
+	_, err := readOOXML(context.Background(), data, DefaultLimits(), &textBuf{max: 1}, &u)
+	if err == nil || !strings.Contains(err.Error(), "[Content_Types].xml") {
+		t.Error(err)
+	}
+}
+
+// What the main part refers to must be followable, or the file is not compared.
+func TestAMainPartThatCannotBeFollowedIsRefused(t *testing.T) {
+	// The main part is not there and its relationships are damaged: the
+	// latter is what is said, and no part's own look comes across it.
+	gone := zipOf(t,
+		"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/gone.xml" ContentType="`+ctMain+`wordprocessingml.document.main+xml"/></Types>`,
+		"_rels/.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="`+relNS+`/officeDocument" Target="word/gone.xml"/></Relationships>`,
+		"word/_rels/gone.xml.rels", "<Relationships><a></b>")
+	refusal(t, "damaged rels of an absent part", "gone.xml.rels", gone, Limits{})
+	outside := pkg(t, "ppt/presentation.xml", "presentationml.presentation.main+xml",
+		`<p:presentation xmlns:p="p"/>`, []string{"slide ../../../out.xml"})
+	refusal(t, "a slide outside the package", "not inside the package", outside, Limits{})
+}
+
+func TestAStreamWithoutAnImageIsNotTakenApart(t *testing.T) {
+	d, err := reader.Open(richPDF(t, func(*reader.Writer, reader.Dict, reader.Dict) {}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := []byte(strings.Repeat("0 0 m 1 1 l S\n", 100))
+	var u found
+	if n := testing.AllocsPerRun(10, func() { u.inline(d, content) }); n != 0 {
+		t.Errorf("%v allocations", n)
 	}
 }
 

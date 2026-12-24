@@ -50,8 +50,11 @@ func TestAbandonedParsersAreBounded(t *testing.T) {
 			free()
 		}
 	}()
+	// A pool that stops refusing must fail the test, not hang it.
+	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
 	read := func() error {
-		_, err := Read(context.Background(), path, Limits{Timeout: time.Millisecond}, d)
+		_, err := Read(ctx, path, Limits{Timeout: time.Millisecond}, d)
 		return err
 	}
 	for range maxParsers {
@@ -70,7 +73,7 @@ func TestAbandonedParsersAreBounded(t *testing.T) {
 	}
 	free()
 	free = nil
-	if _, err := Read(context.Background(), path, Limits{}, d); err != nil {
+	if _, err := Read(ctx, path, Limits{}, d); err != nil {
 		t.Fatalf("after the parsers returned: %v", err)
 	}
 }
@@ -78,7 +81,8 @@ func TestAbandonedParsersAreBounded(t *testing.T) {
 // A place held by a parser somebody waits for is waited for, and one given up on
 // wakes whoever waits.
 func TestWaitingForAParser(t *testing.T) {
-	ctx := context.Background()
+	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
 	p := newPool(1, time.Millisecond)
 	first, err := p.acquire(ctx)
 	if err != nil {
