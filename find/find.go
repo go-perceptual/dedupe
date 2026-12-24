@@ -5,9 +5,10 @@
 // a window can mark duplicate files without running the command.
 //
 // Every file is classified by READING it, never by its extension. Then five
-// passes run: byte-identical files of any kind, and, for content that is the
-// same although the bytes are not, pictures (PDQ), recordings (chroma), videos
-// (TMK+PDQF) and documents (MinHash over the text).
+// passes run: byte-identical files of any kind; for content that is the same
+// although the bytes are not, pictures (PDQ), recordings (chroma) and videos
+// (TMK+PDQF); and documents with alike text (MinHash over the text), which are
+// reported apart and are never duplicates.
 //
 // ⛔ It reports. It does not delete, move or link anything, and no option
 // makes it: the perceptual passes are HEURISTICS with documented

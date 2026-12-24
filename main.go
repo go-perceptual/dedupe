@@ -3,10 +3,11 @@
 //
 // It classifies every file by READING it, then runs five passes. The first
 // finds files whose BYTES are identical, grouping by size and hashing only
-// same-size candidates. The other four find files whose CONTENT is the same
+// same-size candidates. Three more find files whose CONTENT is the same
 // although their bytes are not — recompressed, resized, re-encoded, converted
-// — PDQ for pictures, chroma for recordings, TMK+PDQF for video, MinHash over
-// the text for documents.
+// — PDQ for pictures, chroma for recordings, TMK+PDQF for video. The last,
+// MinHash over the text, finds documents with alike text; those are reported
+// apart and are never duplicates, since a word can change what one says.
 //
 // ⛔ It reports. It does not delete, move or link anything, and it takes no
 // flag that would: the output is a list for a person to act on. A tool that
