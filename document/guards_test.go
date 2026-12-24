@@ -55,8 +55,9 @@ func TestCompareAsksItsContextAmongTheCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Every 256th candidate, once per pair listed, and once at the end.
-	want := candidates/256 + len(m.Similar) + len(m.Contained) + 1
+	// Twice per document in the look for candidates, every 256th candidate,
+	// once per pair listed, and once at the end.
+	want := 2*len(docs) + candidates/256 + len(m.Similar) + len(m.Contained) + 1
 	if asked := 1<<30 - left; asked != want {
 		t.Errorf("asked %d times, want %d", asked, want)
 	}

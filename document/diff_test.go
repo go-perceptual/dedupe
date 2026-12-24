@@ -86,7 +86,7 @@ func TestADifferenceShownIsBounded(t *testing.T) {
 func TestSignsAndSymbolsAreTokens(t *testing.T) {
 	for text, want := range map[string]string{
 		"-4500":         "- 4500",
-		"(−12,50 €)":    "- 12,50 €",
+		"(−12,50 €)":    "( - 12,50 € )",
 		"–$3":           "- $ 3",
 		"10-20":         "10 20",
 		"A-4":           "a 4",

@@ -17,7 +17,10 @@
 // Nothing here knows about files or documents.
 package minhash
 
-import "slices"
+import (
+	"context"
+	"slices"
+)
 
 // Shingles returns the set of hashes of every run of k consecutive tokens,
 // sorted and without duplicates. Fewer than k tokens, or k < 1, give an empty
@@ -98,7 +101,7 @@ func Containment(a, b []uint64) float64 {
 // the number of sketch elements they share.
 func Candidates(sets [][]uint64, n int, share float64) [][2]int {
 	out := [][2]int{}
-	EachCandidate(sets, n, share, func(a, b int) bool {
+	EachCandidate(context.Background(), sets, n, share, func(a, b int) bool {
 		out = append(out, [2]int{a, b})
 		return true
 	})
@@ -107,11 +110,15 @@ func Candidates(sets [][]uint64, n int, share float64) [][2]int {
 }
 
 // EachCandidate calls yield once for every pair Candidates would return, a < b,
-// in no set order, until yield returns false. It holds no list of pairs, whose
+// in no set order, until yield returns false or ctx ends: ctx.Err() says
+// afterwards whether every pair was seen. It holds no list of pairs, whose
 // number is quadratic when the sets resemble each other.
-func EachCandidate(sets [][]uint64, n int, share float64, yield func(a, b int) bool) {
+func EachCandidate(ctx context.Context, sets [][]uint64, n int, share float64, yield func(a, b int) bool) {
 	index := map[uint64][]int{}
 	for i, s := range sets {
+		if ctx.Err() != nil {
+			return
+		}
 		for _, h := range Sketch(s, n) {
 			index[h] = append(index[h], i)
 		}
@@ -120,6 +127,9 @@ func EachCandidate(sets [][]uint64, n int, share float64, yield func(a, b int) b
 	holds := func(a, hits int) bool { return float64(hits) >= share*float64(len(Sketch(sets[a], n))) }
 	hits := map[int]int{}
 	for b, s := range sets {
+		if ctx.Err() != nil {
+			return
+		}
 		clear(hits)
 		for _, h := range s {
 			for _, a := range index[h] {

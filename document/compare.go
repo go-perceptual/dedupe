@@ -50,17 +50,63 @@ func alone(c rune) bool {
 	return c == 'ー' || unicode.In(c, unspaced...)
 }
 
+// superscripts are the raised digits and signs that NFKC writes as plain ones.
+const superscripts = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻"
+
+// raised marks with ^ a run of superscripts that follows a digit, so that 10²
+// does not become 102. After a letter (m², H₂O) nothing is mistaken for it.
+func raised(text string) string {
+	var out strings.Builder
+	var before rune
+	for _, c := range text {
+		if unicode.IsDigit(before) && strings.ContainsRune(superscripts, c) {
+			out.WriteByte('^')
+		}
+		out.WriteRune(c)
+		before = c
+	}
+	return out.String()
+}
+
+func dash(c rune) bool { return c == '-' || c == '−' || c == '–' }
+
+// bracketed returns where the parenthesis closing r[open] is when what they
+// hold is one figure, which in accounts means a negative one; -1 otherwise.
+func bracketed(r []rune, open int) int {
+	i := open + 1
+	skip := func(in func(rune) bool) {
+		for i < len(r) && (unicode.IsSpace(r[i]) || in(r[i])) {
+			i++
+		}
+	}
+	skip(func(c rune) bool { return dash(c) || unicode.Is(unicode.Sc, c) })
+	if i == len(r) || !unicode.IsDigit(r[i]) {
+		return -1
+	}
+	skip(func(c rune) bool { return unicode.IsDigit(c) || c == '.' || c == ',' })
+	skip(func(c rune) bool { return c == '%' || c == '‰' || unicode.Is(unicode.Sc, c) })
+	if i == len(r) || r[i] != ')' {
+		return -1
+	}
+	return i
+}
+
+// marked reports that c is a box or a mark that answers a question.
+func marked(c rune) bool { return c >= '☐' && c <= '☒' || c >= '✓' && c <= '✘' }
+
 // Tokens splits a text into the words that are compared: compatibility
 // normalised (NFKC), case folded, punctuation and spacing dropped. A decimal or
-// grouping mark between two digits stays inside its number.
+// grouping mark or a slash between two digits stays inside its number.
 //
-// What changes the meaning of a figure is kept, each as a token of its own: a
-// minus sign before a number or a currency, currency signs, mathematical signs
-// and percent. In Chinese, Japanese, Thai and the other scripts written without
-// spaces, every character is a token.
+// What changes the meaning of a figure or an answer is kept, each as a token of
+// its own: a minus sign before a number or a currency and one trailing a
+// number, the parentheses around a figure alone, currency signs, mathematical
+// signs, percent, a ^ where digits were raised after a digit, and check boxes
+// and check marks. In Chinese, Japanese, Thai and the other scripts written
+// without spaces, every character is a token.
 func Tokens(text string) []string {
 	text = strings.ReplaceAll(text, "\u00ad", "") // soft hyphen
-	text = cases.Fold().String(norm.NFKC.String(text))
+	text = cases.Fold().String(norm.NFKC.String(raised(text)))
 	r := []rune(text)
 	var out []string
 	start, single := -1, false
@@ -71,10 +117,14 @@ func Tokens(text string) []string {
 		}
 	}
 	inNumber := func(i int) bool {
-		return (r[i] == '.' || r[i] == ',') && i > 0 && i+1 < len(r) && unicode.IsDigit(r[i-1]) && unicode.IsDigit(r[i+1])
+		return (r[i] == '.' || r[i] == ',' || r[i] == '/') && i > 0 && i+1 < len(r) && unicode.IsDigit(r[i-1]) && unicode.IsDigit(r[i+1])
+	}
+	trailing := func(i int) bool {
+		return dash(r[i]) && i > 0 && (unicode.IsDigit(r[i-1]) || unicode.Is(unicode.Sc, r[i-1])) &&
+			(i+1 == len(r) || !unicode.IsLetter(r[i+1]) && !unicode.IsDigit(r[i+1]))
 	}
 	minus := func(i int) bool {
-		if r[i] != '-' && r[i] != '−' && r[i] != '–' {
+		if !dash(r[i]) {
 			return false
 		}
 		if i > 0 && (unicode.IsLetter(r[i-1]) || unicode.IsDigit(r[i-1])) {
@@ -82,6 +132,7 @@ func Tokens(text string) []string {
 		}
 		return i+1 < len(r) && (unicode.IsDigit(r[i+1]) || unicode.Is(unicode.Sc, r[i+1]))
 	}
+	closing := -1
 	for i, c := range r {
 		switch {
 		case unicode.IsMark(c):
@@ -96,10 +147,15 @@ func Tokens(text string) []string {
 				start, single = i, alone(c)
 			}
 		case inNumber(i):
-		case minus(i):
+		case minus(i) || trailing(i):
 			flush(i)
 			out = append(out, "-")
-		case unicode.In(c, unicode.Sc, unicode.Sm) || c == '%' || c == '‰':
+		case c == '(':
+			flush(i)
+			if closing = bracketed(r, i); closing >= 0 {
+				out = append(out, "(")
+			}
+		case i == closing || unicode.In(c, unicode.Sc, unicode.Sm) || c == '%' || c == '‰' || c == '^' || marked(c):
 			flush(i)
 			out = append(out, string(c))
 		default:
@@ -241,7 +297,7 @@ func Compare(ctx context.Context, docs []Fingerprint, t Thresholds) (Matches, er
 	contained := &ranking{max: t.MaxPairs, by: func(p Pair) float64 { return p.Containment }}
 	share := min(t.Resemblance, t.Containment) - candidateMargin
 	n := 0
-	minhash.EachCandidate(sets, sketchSize, share, func(a, b int) bool {
+	minhash.EachCandidate(ctx, sets, sketchSize, share, func(a, b int) bool {
 		if n++; n%256 == 0 && ctx.Err() != nil {
 			return false
 		}

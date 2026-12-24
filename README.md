@@ -227,14 +227,20 @@ can change what a document says while leaving its text almost or exactly the
 same.
 
 The text of each document is extracted, normalised (NFKC, case folding;
-punctuation and spacing dropped; a decimal mark inside a number, minus signs,
-currency and mathematical symbols, `%` and `‰` kept), cut into shingles of 3
+punctuation and spacing dropped), cut into shingles of 3
 consecutive words, and compared. In scripts written without spaces (Chinese,
 Japanese, Thai, ...) each character counts as a word. A sketch of each document (its
 128 smallest shingle hashes, see [MinHash](https://en.wikipedia.org/wiki/MinHash))
 proposes candidate pairs; **every candidate is then verified on the whole
 shingle sets**, so a reported score is exact, not an estimate. The sketch can
 still miss a pair.
+
+What can change a figure or an answer is not dropped: a decimal or grouping mark
+or a slash inside a number (`5/6` is not `5 6`), a minus sign before or after it
+(`4500-`), the parentheses around a figure alone (`(4,500)` is not `4,500`),
+currency and mathematical symbols, `%`, `‰`, digits raised after a digit (`10²`
+is not `102`), and check boxes and check marks. This covers the writings listed,
+not every way a meaning can hang on punctuation or layout.
 
 | format | what is read |
 |---|---|
@@ -256,10 +262,15 @@ Three reports, none of them a list of duplicates:
 Each pair is shown with the words that differ (at most 8 places of 12 words),
 and each file with the parts it holds that were **not read**: headers, footers,
 comments, speaker notes, images, charts, diagrams, embedded files, drawings,
-annotations, form fields, attachments, and formulas (those without a stored
-value are counted). Two files with the same text can differ entirely in these.
-This list is made from what the reader recognises: its absence does not prove
-that two files say the same.
+annotations, form fields, attachments, formulas (those without a stored value
+are counted), tracked deletions and symbol characters. Two files with the same
+text can differ entirely in these.
+
+⛔ **The list is not complete.** It is made from what the reader recognises: in
+OOXML the parts declared by content type or relationship and the usual entry
+names, in PDF the images of pages and forms, annotations and form fields. What
+it does not recognise is not named, so a file shown with no unread part has not
+been shown to say only what was compared.
 
 At most 1000 similar pairs and 1000 contained pairs are listed, the most alike
 first, and the number left out is printed. Documents with the same text are
@@ -309,8 +320,11 @@ the directory of an archive. Nothing remote is ever fetched.
 
 A document that runs past its time is reported as not compared, but Go cannot
 stop the goroutine that parses it, and the PDF and archive openers take no
-context: it runs until it returns. A long-running program reading hostile files
-should read them in a process it can end.
+context: it runs until it returns. At most 4 documents are parsed at once,
+counting those abandoned that way. When all 4 places are held by parsers that
+have not returned, the further documents are reported as NOT COMPARED for that
+reason and the scan goes on to its end. A long-running program reading hostile
+files should still read them in a process it can end.
 
 ### Limits of the method
 

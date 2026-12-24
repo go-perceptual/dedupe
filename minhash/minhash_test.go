@@ -1,6 +1,7 @@
 package minhash
 
 import (
+	"context"
 	"math"
 	"slices"
 	"strconv"
@@ -71,7 +72,7 @@ func TestCandidates(t *testing.T) {
 	}
 
 	var each [][2]int
-	EachCandidate(sets, 128, 0.7, func(a, b int) bool {
+	EachCandidate(context.Background(), sets, 128, 0.7, func(a, b int) bool {
 		each = append(each, [2]int{a, b})
 		return true
 	})
@@ -80,8 +81,31 @@ func TestCandidates(t *testing.T) {
 		t.Errorf("each: %v", each)
 	}
 	calls := 0
-	EachCandidate(sets, 128, 0.7, func(int, int) bool { calls++; return false })
+	EachCandidate(context.Background(), sets, 128, 0.7, func(int, int) bool { calls++; return false })
 	if calls != 1 {
 		t.Errorf("%d calls after a refusal", calls)
 	}
+
+	// The context is asked for every set, when it is indexed and when it is
+	// looked up, and nothing more is done once it has ended.
+	for left, found := range map[int]int{0: 0, len(sets): 0, 2 * len(sets): len(want)} {
+		calls, asked := 0, left
+		EachCandidate(ending{context.Background(), &asked}, sets, 128, 0.7, func(int, int) bool { calls++; return true })
+		if calls != found {
+			t.Errorf("after %d answers: %d pairs, want %d", left, calls, found)
+		}
+	}
+}
+
+// ending is a context that has ended once it was asked left times.
+type ending struct {
+	context.Context
+	left *int
+}
+
+func (e ending) Err() error {
+	if *e.left--; *e.left < 0 {
+		return context.Canceled
+	}
+	return nil
 }
