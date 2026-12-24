@@ -32,10 +32,13 @@ type pool struct {
 	stuck time.Time
 	// changed is closed, and replaced, when a count changes.
 	changed chan struct{}
+	// beforeWait runs before acquire waits, for a test to change the counts in
+	// that window.
+	beforeWait func()
 }
 
 func newPool(size int, grace time.Duration) *pool {
-	return &pool{size: size, grace: grace, changed: make(chan struct{})}
+	return &pool{size: size, grace: grace, changed: make(chan struct{}), beforeWait: func() {}}
 }
 
 // slot is the place of one parser. It is free again when the parser has
@@ -54,14 +57,20 @@ func (p *pool) acquire(ctx context.Context) (*slot, error) {
 			changed := p.changed
 			var expired <-chan time.Time
 			if p.abandoned == p.size {
-				// Past the grace already, this fires at once.
-				expired = time.After(p.grace - time.Since(p.stuck))
+				wait := p.grace - time.Since(p.stuck)
+				// Refused here, under the lock: left to the timer, a parser
+				// returning first would have the file opened after all.
+				if wait <= 0 {
+					p.mu.Unlock()
+					return nil, errParsersStuck
+				}
+				expired = time.After(wait)
 			}
 			p.mu.Unlock()
+			p.beforeWait()
 			select {
 			case <-changed:
 			case <-expired:
-				return nil, errParsersStuck
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}

@@ -38,6 +38,24 @@ func idle(p *pool) {
 	}
 }
 
+func TestAParserReturningCannotUndoARefusal(t *testing.T) {
+	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+	defer stop()
+	p := newPool(1, 0)
+	s, err := p.acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.abandon()
+	// The parser returns just as acquire would start to wait for it: the grace
+	// is over, so it must not get that far.
+	p.beforeWait = s.release
+	if _, err := p.acquire(ctx); !errors.Is(err, errParsersStuck) {
+		t.Fatal(err)
+	}
+	s.release()
+}
+
 func TestAbandonedParsersAreBounded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a.deaf")
 	if err := os.WriteFile(path, []byte("%deaf"), 0o600); err != nil {
@@ -53,8 +71,15 @@ func TestAbandonedParsersAreBounded(t *testing.T) {
 	// A pool that stops refusing must fail the test, not hang it.
 	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
 	defer stop()
-	read := func() error {
-		_, err := Read(ctx, path, Limits{Timeout: time.Millisecond}, d)
+	read := func() (err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				// Releasing its parser would take the process down with it.
+				free = nil
+				t.Fatal("a file was opened with no parser to take it: ", p)
+			}
+		}()
+		_, err = Read(ctx, path, Limits{Timeout: time.Millisecond}, d)
 		return err
 	}
 	for range maxParsers {
