@@ -139,6 +139,106 @@ library, like the command, reports and never changes anything on disk.
 `go install github.com/go-perceptual/dedupe@latest` installs the command as
 before.
 
+## Which version looks best: the `quality` package
+
+`github.com/go-perceptual/dedupe/quality` judges, from decoded pixels alone,
+which of several versions of one picture looks best, whatever their formats.
+The command does not use it yet.
+
+```go
+v := quality.Pixels{}.Judge([]image.Image{a, b})
+switch {
+case v.Uncertain, v.Equivalent:
+	fmt.Println("keep both:", v.Reason)
+default:
+	fmt.Println("best is", v.Best, "because", v.Reason)
+}
+```
+
+It measures the traces of an earlier JPEG compression (also inside a PNG or a
+JPEG saved again), and whether a picture holds the fine detail its dimensions
+promise. It is an **estimate, never a proof**: look before deleting anything.
+
+### Benchmark
+
+Variants of CC0 photographs from Wikimedia Commons, 1280 pixels on the longer
+side, whose true order is known. The thresholds were chosen on 30 photographs;
+the table is from 30 **other** photographs (no photographer in both sets), run
+after the thresholds were frozen. The baseline ranks on what files declare
+(pixel count, colour, lossless, JPEG tables, size), a reimplementation of the
+order proposed in pull request 8. Variants are written with Go's JPEG and PNG
+encoders.
+
+| case | wrong | uncertain | right | baseline wrong | baseline uncertain | baseline right |
+|---|---|---|---|---|---|---|
+| **all 810 trials** | **0** | **234** | **576** | **435** | **0** | **375** |
+| jpeg 90 over 60 | 0 | 3 | 27 | 0 | 0 | 30 |
+| jpeg 80 over 40 | 0 | 6 | 24 | 0 | 0 | 30 |
+| jpeg 95 over 75 | 0 | 2 | 28 | 0 | 0 | 30 |
+| original over png from jpeg 60 | 0 | 3 | 27 | 27 | 0 | 3 |
+| jpeg 92 over png from jpeg 75 | 0 | 2 | 28 | 30 | 0 | 0 |
+| jpeg 85 over jpeg 60 re-saved at 95 | 0 | 3 | 27 | 30 | 0 | 0 |
+| original over 1.5× nearest | 0 | 11 | 19 | 30 | 0 | 0 |
+| original over 2× nearest | 0 | 5 | 25 | 30 | 0 | 0 |
+| original over 1.5× bilinear | 0 | 6 | 24 | 30 | 0 | 0 |
+| original over 2× bilinear | 0 | 3 | 27 | 30 | 0 | 0 |
+| original over 1.5× bicubic | 0 | 5 | 25 | 30 | 0 | 0 |
+| original over 2× bicubic | 0 | 3 | 27 | 30 | 0 | 0 |
+| original over 1.5× lanczos | 0 | 9 | 21 | 30 | 0 | 0 |
+| original over 2× lanczos | 0 | 3 | 27 | 30 | 0 | 0 |
+| original over 2× bicubic of jpeg 70, png | 0 | 30 | 0 | 30 | 0 | 0 |
+| original over reduced then enlarged | 0 | 22 | 8 | 17 | 0 | 13 |
+| original over reduced by half | 0 | 11 | 19 | 0 | 0 | 30 |
+| original over reduced by 1.5 | 0 | 8 | 22 | 0 | 0 | 30 |
+| jpeg 75 over reduced by half | 0 | 30 | 0 | 0 | 0 | 30 |
+| jpeg 60 over reduced by half | 0 | 30 | 0 | 0 | 0 | 30 |
+| cropped original over cropped jpeg 60, png | 0 | 2 | 28 | 0 | 0 | 30 |
+| cropped jpeg 90 over cropped jpeg 50 re-saved | 0 | 2 | 28 | 1 | 0 | 29 |
+| original over blur 0.7 | 0 | 28 | 2 | 0 | 0 | 30 |
+| original over blur 1.0 | 0 | 7 | 23 | 0 | 0 | 30 |
+| sharpened: no winner expected | 0 | 0 | 30 | 30 | 0 | 0 |
+| noise added: no winner expected | 0 | 0 | 30 | 30 | 0 | 0 |
+| same pixels twice: no winner expected | 0 | 0 | 30 | 0 | 0 | 30 |
+
+Of the 30 untouched held-out photographs, 2 were unfit to judge and none was
+taken for compressed or enlarged by repetition.
+
+Zero wrong in 810 trials on 30 photographs is what was measured, not a
+guarantee: trials of one photograph are not independent. A judge that only
+ever answered uncertain would also never be wrong, so read both columns: the
+baseline decides the plain reductions, which this package often leaves open.
+
+To run it, or to plug in another scorer behind `quality.Judge`:
+
+```sh
+go run github.com/go-perceptual/dedupe/quality/qualitybench corpus fetch --dir ~/photos-for-bench
+go run github.com/go-perceptual/dedupe/quality/qualitybench run --dir ~/photos-for-bench --set held --detail
+```
+
+The pictures stay outside git; `manifest.json` records the source, author,
+licence and SHA-256 of each. A later fetch may find other photographs.
+
+### Limits
+
+- Flat, tiny, dark and synthetic pictures (screenshots, line art) are not
+  judged.
+- A soft photograph could be taken for an enlargement of its reduced copy. This
+  was not observed on the benchmark.
+- An enlargement compressed again is often left uncertain.
+- Sharpening, noise and grain are not told apart from detail: they win nothing.
+- Not verified: other JPEG encoders, camera files, EXIF orientation, damage to
+  colour (chroma) alone, lossy WebP and AVIF.
+- Large pictures are judged on fixed samples of their area. `Measure` of a
+  1280×960 picture takes about 47 ms on one core of an AMD Ryzen 9 7950X and
+  makes about 8,400 allocations (6.2 MB). Its speed was not compared with any
+  reference.
+
+The methods follow the published principles of JPEG quantisation
+([JPEG](https://en.wikipedia.org/wiki/JPEG)), of the estimation of its steps
+([Fan and de Queiroz, 2003](https://image.unb.br/queiroz/papers/quant_estimation_jpeg.pdf))
+and of resampling detection
+([Dalgaard, Mosquera and Pérez-González](https://gpsc.uvigo.es/wp-content/uploads/2012/04/ON-THE-ROLE-OF-DIFFERENTIATION-FOR-RESAMPLING-DETECTION.pdf)).
+
 ## Flags
 
 | flag | default | |
