@@ -32,6 +32,17 @@ func refused(t *testing.T, name, want string, f func() error) {
 	}
 }
 
+// Without the refusal the parser would go on for ever; the context that ends
+// after a few questions turns that into a wrong answer.
+func TestABrokenPartIsAnErrorNotAWait(t *testing.T) {
+	left := 4
+	err := walkXML(expiring{context.Background(), &left}, []byte("<a>"), func(xml.Token) error { return nil })
+	var syntax *xml.SyntaxError
+	if !errors.As(err, &syntax) {
+		t.Errorf("%v", err)
+	}
+}
+
 func TestAnExhaustedReaderSaysSo(t *testing.T) {
 	s := &sliceReader{[]byte("ab")}
 	p := make([]byte, 8)

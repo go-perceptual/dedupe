@@ -1,7 +1,6 @@
 package document
 
 import (
-	"archive/zip"
 	"context"
 	"encoding/xml"
 	"fmt"
@@ -53,9 +52,9 @@ func (f *found) list() []string {
 }
 
 // entries notes what the names of a package's entries tell.
-func (f *found) entries(zr *zip.Reader) {
-	for _, e := range zr.File {
-		n, base := e.Name, path.Base(e.Name)
+func (f *found) entries(names []string) {
+	for _, n := range names {
+		base := path.Base(n)
 		if strings.HasSuffix(n, "/") {
 			continue
 		}
@@ -131,10 +130,7 @@ func (f *found) pdf(ctx context.Context, d *reader.Document, pages int) error {
 		if err != nil {
 			return nil
 		}
-		if s, ok := o.(*reader.Stream); ok {
-			return s.Dict
-		}
-		m, _ := reader.ToDict(o)
+		m, _ := reader.ToDict(o) // a stream gives its dictionary
 		return m
 	}
 	left := maxXObjects
@@ -142,6 +138,8 @@ func (f *found) pdf(ctx context.Context, d *reader.Document, pages int) error {
 	images = func(resources reader.Object, depth int) {
 		for _, o := range dict(dict(resources)["XObject"]) {
 			if left--; left < 0 || slices.Contains(f.names, unreadImages) {
+				// Found already, or too many to look at: say the file may hold some.
+				f.add(unreadImages)
 				return
 			}
 			x := dict(o)
@@ -151,6 +149,8 @@ func (f *found) pdf(ctx context.Context, d *reader.Document, pages int) error {
 			case reader.Name("Form"):
 				if depth < maxFormDepth {
 					images(x["Resources"], depth+1)
+				} else {
+					f.add(unreadImages) // too deep to look: it may hold some
 				}
 			}
 		}

@@ -241,7 +241,11 @@ func readODF(ctx context.Context, data []byte, l Limits, out *textBuf, u *found)
 	if err != nil {
 		return err
 	}
-	u.entries(zr)
+	names := make([]string, len(zr.File))
+	for i, f := range zr.File {
+		names[i] = f.Name
+	}
+	u.entries(names)
 	// One budget for everything this file expands to.
 	left := l.MaxExpandedBytes
 	part := func(f *zip.File) ([]byte, error) {
@@ -390,11 +394,7 @@ func readOOXML(ctx context.Context, data []byte, l Limits, out *textBuf, u *foun
 	if err != nil {
 		return "ooxml", err
 	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return "ooxml", err
-	}
-	u.entries(zr)
+	u.entries(pkg.Parts())
 	o := ooxml{pkg, main}
 	switch ct := pkg.ContentType(main); {
 	case strings.Contains(ct, "wordprocessingml") || strings.Contains(ct, "ms-word"):
