@@ -27,8 +27,8 @@ type File struct {
 
 // Group is a set of files that are duplicates of one another.
 type Group struct {
-	// Kind is "exact" when the bytes are identical, or "near", "audio" or
-	// "video" for the three perceptual passes.
+	// Kind is "exact" when the bytes are identical, or "near", "audio",
+	// "video" or "document" for the four content passes.
 	Kind string
 	// Files are the members, largest first, so the first is the natural one
 	// to keep.
@@ -37,7 +37,7 @@ type Group struct {
 	// image pass; 0 otherwise.
 	Distance int
 	// Score is the LOWEST pairwise similarity inside the group, for the audio
-	// and video passes; 0 otherwise.
+	// video and document passes; 0 otherwise.
 	//
 	// ⛔ The lowest, not the average or the best. Single-linkage clustering
 	// can stretch a group along a chain, and only the worst pair shows it.
@@ -116,7 +116,8 @@ func (w *walker) visit(p string, d fs.DirEntry, err error) error {
 	return nil
 }
 
-// classifyAll reads each file's header and keeps only the media ones.
+// classifyAll reads each file's header and separates the media ones from the
+// others.
 //
 // ⛔ This replaced an extension filter, and the change is the point rather
 // than a refinement. The old gate trusted the name, so a film saved as
@@ -126,18 +127,16 @@ func (w *walker) visit(p string, d fs.DirEntry, err error) error {
 // is one open and one 64 KiB read per file in the tree, which is what buys
 // the answer being about the tree rather than about its naming conventions.
 //
-// The count of files that are not media is returned, not dropped silently: a
-// scan of ten thousand files that classified nine thousand as other has
-// either met a tree with little media in it or a broken classifier, and only
-// the number distinguishes those.
-func classifyAll(ctx context.Context, files []File, workers int) (media []File, other int, errs []error) {
+// The files that are not media are returned, not dropped: they take part in
+// the exact and document passes, and their number tells a tree with little
+// media in it from a broken classifier.
+func classifyAll(ctx context.Context, files []File, workers int) (media, other []File, errs []error) {
 	if workers < 1 {
 		workers = runtime.NumCPU()
 	}
 	type outcome struct {
-		f     File
-		other bool
-		err   error
+		f   File
+		err error
 	}
 	in := make(chan File)
 	out := make(chan outcome)
@@ -149,15 +148,12 @@ func classifyAll(ctx context.Context, files []File, workers int) (media []File, 
 			defer wg.Done()
 			for f := range in {
 				k, err := classify(f.Path)
-				switch {
-				case err != nil:
+				if err != nil {
 					out <- outcome{err: err}
-				case k == KindOther:
-					out <- outcome{other: true}
-				default:
-					f.Media = k
-					out <- outcome{f: f}
+					continue
 				}
+				f.Media = k
+				out <- outcome{f: f}
 			}
 		}()
 	}
@@ -172,13 +168,14 @@ func classifyAll(ctx context.Context, files []File, workers int) (media []File, 
 		switch {
 		case o.err != nil:
 			errs = append(errs, o.err)
-		case o.other:
-			other++
+		case o.f.Media == KindOther:
+			other = append(other, o.f)
 		default:
 			media = append(media, o.f)
 		}
 	}
 	sort.Slice(media, func(i, j int) bool { return media[i].Path < media[j].Path })
+	sort.Slice(other, func(i, j int) bool { return other[i].Path < other[j].Path })
 	return media, other, errs
 }
 

@@ -1,16 +1,18 @@
 # dedupe
 
-Find duplicate and near-duplicate media in a directory tree — pictures,
-recordings and video.
+Find duplicate and near-duplicate media and documents in a directory tree —
+pictures, recordings, video, PDF, Word, Excel, PowerPoint and OpenDocument —
+and identical files of every kind.
 
 ```
 dedupe ~/Downloads
 ```
 
-Every file is classified by **reading** it, then four passes run:
+Every file is classified by **reading** it, then the passes run:
 
-1. **Identical bytes.** Files are grouped by size, and only same-size files
-   are ever read — two files of different lengths cannot have the same bytes.
+1. **Identical bytes**, for every file of any type. Files are grouped by size,
+   and only same-size files are read in full — two files of different lengths
+   cannot have the same bytes.
 2. **Same picture, different bytes.** A JPEG re-encoding of a PNG shares no
    bytes with it at all. Uses the
    [PDQ perceptual hash](https://github.com/go-perceptual/pdq): distance 0 is
@@ -22,6 +24,8 @@ Every file is classified by **reading** it, then four passes run:
 4. **Same video, different bytes.** A 4K release and its 1080p encode. Uses
    [TMK+PDQF](https://github.com/go-perceptual/tmk): 0.7 or more is the same
    video.
+5. **Same text, different bytes.** A Word file and its PDF export. See
+   [Documents](#documents).
 
 ## It never trusts a filename
 
@@ -109,7 +113,7 @@ mark duplicate files without running `dedupe` and parsing its text:
 import "github.com/go-perceptual/dedupe/find"
 
 o := find.DefaultOptions() // the flag defaults of the command, exactly
-o.Only = find.KindImage    // optional: one pass only
+o.Only = find.KindImage    // optional: one pass only (identical files are always listed)
 res, err := find.Find(ctx, []string{"/photos"}, o)
 if err != nil {
 	return err // a missing root, an invalid option, or ctx cancelled
@@ -120,7 +124,8 @@ for _, g := range res.Exact { // also res.Near, res.Audio, res.Video
 ```
 
 `Result` carries the volume read (`Walked`, `Images`, `Recordings`, `Videos`,
-`NotMedia`, `Hashed`, `Skipped`) and the errors (`WalkErrors`, `ReadErrors`)
+`NotMedia`, `Hashed`, `Skipped`), the document results (`Documents`,
+`Contained`, `Differing`, `NotCompared`) and the errors (`WalkErrors`, `ReadErrors`)
 beside the groups. ⛔ A non-empty error list means the groups are INCOMPLETE,
 exactly as the command's report says: check it before reading "no duplicates"
 as an answer.
@@ -149,7 +154,9 @@ before.
 | `--video-threshold` | 0.7 | TMK score at or above which two videos are the same |
 | `--audio-seconds` | 180 | compare at most this much of each recording |
 | `--video-seconds` | 180 | compare at most this much of each video |
-| `--only` | all | run one pass only: `image`, `audio` or `video` |
+| `--document-threshold` | 0.8 | shingle resemblance at or above which two documents are the same text |
+| `--containment-threshold` | 0.9 | share of one document found in another at which it is reported as contained |
+| `--only` | all | run one pass only: `image`, `audio`, `video` or `document` |
 | `--min-size` | 1024 | ignore files smaller than this |
 | `--workers` | one per CPU | parallel hashers |
 | `--exact-only` | off | skip every perceptual pass |
@@ -209,6 +216,89 @@ It is a real recall risk rather than a free optimisation, so it is measured:
 A test fails if a true match's margin above the gate disappears, and fails if
 the gate stops rejecting unrelated material — a prefilter that rejects nothing
 has not saved anything.
+
+## Documents
+
+The text of each document is extracted, normalised (NFKC, case folding;
+punctuation and spacing dropped, a decimal mark inside a number kept), cut into
+shingles of 3 consecutive words, and compared. A sketch of each document (its
+128 smallest shingle hashes, see [MinHash](https://en.wikipedia.org/wiki/MinHash))
+proposes candidate pairs; **every candidate is then verified on the whole
+shingle sets**, so a reported score is exact, not an estimate. The sketch can
+still miss a pair.
+
+| format | what is read |
+|---|---|
+| PDF | the text of every page |
+| `.docx` and macro/template variants | body, footnotes and endnotes; **not** headers, footers or comments |
+| `.xlsx` | cell values in sheet order (stored values, not their displayed format) |
+| `.pptx` | slide text in slide order; not speaker notes |
+| `.odt`, `.ods`, `.odp` | the body of `content.xml`; annotations, notes and tracked deletions excluded |
+
+Three reports:
+
+- **same text** — resemblance (Jaccard index of the shingle sets) of 0.8 or
+  more. Groups are clustered, and the printed score is the lowest of any two
+  members, so it can be below the threshold.
+- **one text inside another** — 90 % or more of the smaller document's shingles
+  are in the larger: an extract, or an earlier version.
+- **same wording, different figures, NOT duplicates** — either of the above,
+  except that **each** document holds a number the other lacks. Two invoices
+  from one template are this.
+
+### How the thresholds were chosen
+
+Measured on generated text (`go test ./document -run TestTheMeasurements -v`
+prints the table), resemblance / containment:
+
+| pair | 1-word | 3-word (used) | 5-word |
+|---|---|---|---|
+| `.docx` and a PDF of the same text | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
+| 1 word in 100 edited | 0.99 / 1.00 | 0.95 / 0.97 | 0.91 / 0.95 |
+| 1 word in 30 edited | 0.97 / 0.97 | 0.82 / 0.90 | 0.72 / 0.84 |
+| 1 word in 10 edited | 0.93 / 0.93 | 0.54 / 0.70 | 0.33 / 0.50 |
+| unrelated | 0.27 / 0.44 | 0.00 / 0.01 | 0.00 / 0.00 |
+| two invoices, one template | 0.84 / 0.92 | **0.75 / 0.85** | 0.67 / 0.80 |
+| the first quarter of a text | 0.38 / 1.00 | 0.25 / 1.00 | 0.25 / 1.00 |
+
+Single words do not separate unrelated texts from related ones well. With
+3-word shingles 0.8 keeps light edits and leaves the invoices below it. That
+margin is small, and an invoice template with 800 words of terms attached scores
+**0.954**: what holds it back there is the figures rule, not the threshold.
+
+One check against a real producer, not part of the tests: the same words saved
+by LibreOffice as `.xlsx`, `.ods`, `.pptx`, `.odp` and as two PDF exports
+formed one group of six, lowest pair 0.79.
+
+### Not compared
+
+A document that cannot be compared is listed as **NOT COMPARED** with the
+reason. It is never counted as having no duplicate, and identical copies of it
+are still found:
+
+- no text (a scanned or image-only document; there is no OCR), or fewer than 30
+  distinct shingles;
+- text in a PDF that cannot be decoded (no character map);
+- a password;
+- legacy `.doc`, `.xls`, `.ppt` and other OLE2 files (a reader can be plugged in
+  through `find.Options.Extractors`), and RTF;
+- a damaged file, a reader that crashed, or a limit exceeded.
+
+Limits (`document.DefaultLimits`, adjustable through
+`find.Options.DocumentLimits`): 64 MiB per file, 32 MiB per unpacked part,
+128 MiB unpacked in all, 8192 parts, 2000 pages, 1 Mi cells, 8 MiB of text,
+30 s per document. Nothing remote is ever fetched.
+
+### Limits of the method
+
+- The figures rule also sets aside a genuine copy in which a date or a number
+  differs, including a spreadsheet and its PDF when the displayed format differs
+  from the stored value. It is listed, not hidden.
+- A document that only **adds** figures is not set aside.
+- Text order matters: a wide sheet whose PDF export splits columns over pages
+  scores lower than its source.
+- `--min-size` (1024 bytes) applies to documents and to identical files alike;
+  lower it to include very small files.
 
 ## Single linkage, and what it costs
 

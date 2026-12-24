@@ -1,0 +1,2 @@
+go test fuzz v1
+string("Total: 1,234.50 EUR (co\u00adoperate) \ufb01n .5 5. ,, \xff")

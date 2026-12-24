@@ -1,11 +1,12 @@
-// dedupe finds duplicate and near-duplicate media in a directory tree.
+// dedupe finds duplicate and near-duplicate media and documents in a directory
+// tree.
 //
-// It classifies every file by READING it, then runs four passes. The first
+// It classifies every file by READING it, then runs five passes. The first
 // finds files whose BYTES are identical, grouping by size and hashing only
-// same-size candidates. The other three find files whose CONTENT is the same
+// same-size candidates. The other four find files whose CONTENT is the same
 // although their bytes are not — recompressed, resized, re-encoded, converted
-// — one per medium: PDQ for pictures, chroma for recordings, TMK+PDQF for
-// video.
+// — PDQ for pictures, chroma for recordings, TMK+PDQF for video, MinHash over
+// the text for documents.
 //
 // ⛔ It reports. It does not delete, move or link anything, and it takes no
 // flag that would: the output is a list for a person to act on. A tool that
@@ -16,6 +17,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/go-perceptual/dedupe/find"
@@ -50,24 +52,32 @@ func RootCmd() *cobra.Command {
 		audioSeconds   int
 		videoSeconds   int
 		only           string
+
+		documentThreshold, containmentThreshold float64
 	)
 
 	cmd := &cobra.Command{
 		Use:   "dedupe [flags] <dir>...",
-		Short: "Find duplicate and near-duplicate media in a directory tree",
-		Long: `Find duplicate and near-duplicate media in a directory tree.
+		Short: "Find duplicate and near-duplicate media and documents in a directory tree",
+		Long: `Find duplicate and near-duplicate media and documents in a directory tree.
 
 Every file is classified by READING it, never by its extension: a film saved
 as .dat and a photograph renamed .thumb are exactly the copies this tool
 exists to find.
 
-Then four passes. The first reports files whose BYTES are identical. The other
-three report files whose content is the same although their bytes differ:
+Then five passes. The first reports files of ANY kind whose BYTES are identical.
+The other four report files whose content is the same although their bytes
+differ:
 
   pictures   PDQ Hamming distance — 0 is the same picture, 30 or less a
              confident match, unrelated pictures sit around 128
   recordings chroma score — 0.9 or more is the same recording
   video      TMK+PDQF score — 0.7 or more is the same video
+  documents  shingle resemblance of the text of PDF, Word, Excel, PowerPoint
+             and OpenDocument files — 0.8 or more is the same text
+
+A document whose text cannot be compared is listed as NOT COMPARED with the
+reason.
 
 dedupe REPORTS. It never deletes, moves or links anything.`,
 		Args:         cobra.MinimumNArgs(1),
@@ -91,22 +101,30 @@ dedupe REPORTS. It never deletes, moves or links anything.`,
 			if videoSeconds < 1 {
 				return fmt.Errorf("--video-seconds must be at least 1, got %d", videoSeconds)
 			}
+			if !(documentThreshold > 0 && documentThreshold <= 1) {
+				return fmt.Errorf("--document-threshold must be above 0 and at most 1, got %v", documentThreshold)
+			}
+			if !(containmentThreshold > 0 && containmentThreshold <= 1) {
+				return fmt.Errorf("--containment-threshold must be above 0 and at most 1, got %v", containmentThreshold)
+			}
 			switch only {
-			case "", "image", "audio", "video":
+			case "", "image", "audio", "video", "document":
 			default:
-				return fmt.Errorf("--only must be image, audio or video, got %q", only)
+				return fmt.Errorf("--only must be image, audio, video or document, got %q", only)
 			}
 			return run(cmd, args, find.Options{
-				Threshold:      threshold,
-				MinQuality:     pdq.Quality(minQuality),
-				MinSize:        minSize,
-				Workers:        workers,
-				ExactOnly:      exactOnly,
-				AudioThreshold: audioThreshold,
-				VideoThreshold: videoThreshold,
-				AudioSeconds:   audioSeconds,
-				VideoSeconds:   videoSeconds,
-				Only:           find.Kind(only),
+				DocumentResemblance: documentThreshold,
+				DocumentContainment: containmentThreshold,
+				Threshold:           threshold,
+				MinQuality:          pdq.Quality(minQuality),
+				MinSize:             minSize,
+				Workers:             workers,
+				ExactOnly:           exactOnly,
+				AudioThreshold:      audioThreshold,
+				VideoThreshold:      videoThreshold,
+				AudioSeconds:        audioSeconds,
+				VideoSeconds:        videoSeconds,
+				Only:                find.Kind(only),
 			})
 		},
 	}
@@ -127,7 +145,11 @@ dedupe REPORTS. It never deletes, moves or links anything.`,
 		"compare at most this many seconds of each recording")
 	f.IntVar(&videoSeconds, "video-seconds", d.VideoSeconds,
 		"compare at most this many seconds of each video")
-	f.StringVar(&only, "only", "", "run one pass only: image, audio or video")
+	f.Float64Var(&documentThreshold, "document-threshold", d.DocumentResemblance,
+		"shingle resemblance at or above which two documents are the same (0-1)")
+	f.Float64Var(&containmentThreshold, "containment-threshold", d.DocumentContainment,
+		"share of a document found in another at or above which it is reported as an extract (0-1)")
+	f.StringVar(&only, "only", "", "run one content pass only: image, audio, video or document")
 	return cmd
 }
 
@@ -150,11 +172,6 @@ func run(cmd *cobra.Command, roots []string, o find.Options) error {
 
 	fmt.Fprintf(w, "classified by content: %d image(s), %d recording(s), %d video(s); %d not media\n",
 		res.Images, res.Recordings, res.Videos, res.NotMedia)
-	if res.Images+res.Recordings+res.Videos == 0 {
-		reportErrors(w, res.WalkErrors, res.ReadErrors, 0)
-		return nil
-	}
-
 	if n, ok := res.Hashed[find.KindImage]; ok {
 		fmt.Fprintf(w, "hashed %d image(s)\n", n)
 	}
@@ -165,12 +182,16 @@ func run(cmd *cobra.Command, roots []string, o find.Options) error {
 		fmt.Fprintf(w, "hashed %d video(s) at level 1\n", n)
 	}
 
-	report(w, res.Exact, res.Near, res.Audio, res.Video)
+	if n, ok := res.Hashed[find.KindDocument]; ok {
+		fmt.Fprintf(w, "compared the text of %d document(s)\n", n)
+	}
+
+	report(w, res)
 	reportErrors(w, res.WalkErrors, res.ReadErrors, res.Skipped)
 	return nil
 }
 
-func report(w interface{ Write([]byte) (int, error) }, exact, near, audio, video []Group) {
+func report(w io.Writer, res find.Result) {
 	var total int64
 
 	section := func(title string, groups []Group, detail func(Group) string) {
@@ -187,19 +208,54 @@ func report(w interface{ Write([]byte) (int, error) }, exact, near, audio, video
 		}
 	}
 
-	section("IDENTICAL BYTES", exact, func(Group) string { return "" })
-	section("SAME PICTURE, DIFFERENT BYTES", near, func(g Group) string {
+	section("IDENTICAL BYTES", res.Exact, func(Group) string { return "" })
+	section("SAME PICTURE, DIFFERENT BYTES", res.Near, func(g Group) string {
 		return fmt.Sprintf(", widest distance %d", g.Distance)
 	})
-	section("SAME RECORDING, DIFFERENT BYTES", audio, func(g Group) string {
+	section("SAME RECORDING, DIFFERENT BYTES", res.Audio, func(g Group) string {
 		return fmt.Sprintf(", weakest pair %.4f", g.Score)
 	})
-	section("SAME VIDEO, DIFFERENT BYTES", video, func(g Group) string {
+	section("SAME VIDEO, DIFFERENT BYTES", res.Video, func(g Group) string {
 		return fmt.Sprintf(", weakest pair %.4f", g.Score)
+	})
+	section("SAME TEXT, DIFFERENT BYTES", res.Documents, func(g Group) string {
+		return fmt.Sprintf(", weakest pair %.2f", g.Score)
 	})
 
-	if len(exact) == 0 && len(near) == 0 && len(audio) == 0 && len(video) == 0 {
-		fmt.Fprintln(w, "\nno duplicates found")
+	// The two lists below are not duplicates, and nothing in them is counted
+	// as recoverable.
+	if len(res.Contained) > 0 {
+		fmt.Fprintf(w, "\nONE TEXT INSIDE ANOTHER (an extract or an earlier version) — %d pair(s)\n", len(res.Contained))
+		for _, p := range res.Contained {
+			fmt.Fprintf(w, "  %.0f%% of %s\n    is in %s\n", 100*p.Containment, p.A.Path, p.B.Path)
+		}
+	}
+	if len(res.Differing) > 0 {
+		fmt.Fprintf(w, "\nSAME WORDING, DIFFERENT FIGURES, NOT duplicates — %d pair(s)\n", len(res.Differing))
+		for _, p := range res.Differing {
+			fmt.Fprintf(w, "  resemblance %.2f\n    %s\n    %s\n", p.Resemblance, p.A.Path, p.B.Path)
+		}
+	}
+	if len(res.NotCompared) > 0 {
+		fmt.Fprintf(w, "\nNOT COMPARED by text (identical copies are still listed) — %d document(s)\n", len(res.NotCompared))
+		for _, n := range res.NotCompared {
+			fmt.Fprintf(w, "    %s: %s: %s\n", n.Path, n.Format, n.Reason)
+		}
+	}
+
+	if len(res.Exact)+len(res.Near)+len(res.Audio)+len(res.Video)+len(res.Documents) == 0 {
+		nothingByContent := res.Images+res.Recordings+res.Videos == 0 && res.Hashed[find.KindDocument] == 0
+		switch {
+		case nothingByContent && len(res.ReadErrors)+len(res.WalkErrors) > 0:
+			// A file that was not read is not a file that differs.
+			fmt.Fprintln(w, "\nnothing was compared by content, and some files could not be read")
+		case nothingByContent:
+			fmt.Fprintln(w, "\nno identical files; nothing was compared by content")
+		case len(res.NotCompared) > 0:
+			fmt.Fprintln(w, "\nno duplicates found among what was compared")
+		default:
+			fmt.Fprintln(w, "\nno duplicates found")
+		}
 		return
 	}
 	fmt.Fprintf(w, "\n%s recoverable in total, keeping the largest of each group\n", bytesOf(total))

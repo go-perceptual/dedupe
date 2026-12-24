@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-perceptual/dedupe/document"
 	"github.com/go-perceptual/tmk"
 )
 
@@ -79,6 +80,8 @@ func TestDefaultOptionsAreValidAndMatchTheCommand(t *testing.T) {
 		Threshold: 20, MinQuality: 50, MinSize: 1024,
 		AudioThreshold: 0.9, VideoThreshold: tmk.DefaultThreshold,
 		AudioSeconds: 180, VideoSeconds: 180,
+		DocumentResemblance: document.ResemblanceThreshold, DocumentContainment: document.ContainmentThreshold,
+		DocumentLimits: document.DefaultLimits(),
 	}
 	if o != want {
 		t.Errorf("DefaultOptions = %+v, want %+v", o, want)
@@ -98,9 +101,9 @@ func TestAnEmptyTreeIsAResultNotAnError(t *testing.T) {
 	}
 }
 
-// TestAFileThatIsNotMediaStopsTheScanAfterClassification: no pass runs, so
-// Hashed stays nil, and the file is counted rather than swallowed.
-func TestAFileThatIsNotMediaStopsTheScanAfterClassification(t *testing.T) {
+// TestAFileThatIsNotMediaNorADocumentIsOnlyCounted: no content pass hashes
+// it, and it is counted rather than swallowed.
+func TestAFileThatIsNotMediaNorADocumentIsOnlyCounted(t *testing.T) {
 	dir := t.TempDir()
 	body := []byte(strings.Repeat("not media at all. ", 200))
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), body, 0o644); err != nil {
@@ -113,7 +116,7 @@ func TestAFileThatIsNotMediaStopsTheScanAfterClassification(t *testing.T) {
 	if res.Walked != 1 || res.NotMedia != 1 || res.Images+res.Recordings+res.Videos != 0 {
 		t.Errorf("counts: %+v", res)
 	}
-	if res.Hashed != nil || len(res.ReadErrors) != 0 {
+	if len(res.Hashed) != 0 || len(res.ReadErrors) != 0 {
 		t.Errorf("a pass ran or an error appeared: %+v", res)
 	}
 }
@@ -201,7 +204,7 @@ func TestCancellationStopsBetweenFiles(t *testing.T) {
 		files = append(files, File{Path: fixtures + "melody.mp3", Media: KindAudio})
 	}
 	media, other, errs := classifyAll(ctx, files, 4)
-	if n := len(media) + other + len(errs); n != 0 {
+	if n := len(media) + len(other) + len(errs); n != 0 {
 		t.Errorf("classifyAll read %d file(s) after cancellation", n)
 	}
 	if hs, skipped, errs := hashAudio(ctx, files, 10, 4); len(hs)+skipped+len(errs) != 0 {

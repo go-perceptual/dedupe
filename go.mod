@@ -3,11 +3,15 @@ module github.com/go-perceptual/dedupe
 go 1.27.4
 
 require (
+	github.com/go-ooxml/opc v0.2.1
+	github.com/go-pdfkit/extract v0.12.0
+	github.com/go-pdfkit/reader v0.23.0
 	github.com/go-perceptual/chroma v0.2.0
 	github.com/go-perceptual/media v0.1.0
 	github.com/go-perceptual/pdq v0.2.0
 	github.com/go-perceptual/tmk v0.1.0
 	github.com/spf13/cobra v1.10.2
+	golang.org/x/text v0.45.0
 )
 
 require (
@@ -15,6 +19,7 @@ require (
 	github.com/asticode/go-astikit v0.30.0 // indirect
 	github.com/asticode/go-astits v1.17.0 // indirect
 	github.com/at-wat/ebml-go v0.19.4 // indirect
+	github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707 // indirect
 	github.com/gen2brain/h265 v0.2.4 // indirect
 	github.com/go-avkit/avkit v0.19.1 // indirect
 	github.com/go-avkit/bitstream v0.4.0 // indirect
@@ -23,6 +28,8 @@ require (
 	github.com/go-dsp/signal v0.2.0 // indirect
 	github.com/go-fft/fft v0.35.1 // indirect
 	github.com/go-numerics/special v0.4.0 // indirect
+	github.com/go-opentype/opentype v0.27.0 // indirect
+	github.com/go-pdfkit/pdffont v0.5.0 // indirect
 	github.com/go-simd/floats v0.22.0 // indirect
 	github.com/icza/bitio v1.1.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
