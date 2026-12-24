@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"time"
 )
@@ -112,6 +113,17 @@ var ErrNotDocument = errors.New("not a document")
 
 const headBytes = 4096
 
+// file is what Read needs of an open file.
+type file interface {
+	io.Reader
+	io.ReaderAt
+	io.Closer
+	Stat() (fs.FileInfo, error)
+}
+
+// openFile is a variable so that a test can hand Read a file that fails.
+var openFile = func(path string) (file, error) { return os.Open(path) }
+
 // Read returns the text of the document at path and the name of its format.
 //
 // The format is decided by the content, never by the name. The error is
@@ -120,7 +132,7 @@ const headBytes = 4096
 // read.
 func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (text, format string, err error) {
 	l = l.orDefaults()
-	f, err := os.Open(path)
+	f, err := openFile(path)
 	if err != nil {
 		return "", "", err
 	}

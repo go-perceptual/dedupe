@@ -130,7 +130,11 @@ func (w *walker) visit(p string, d fs.DirEntry, err error) error {
 // The files that are not media are returned, not dropped: they take part in
 // the exact and document passes, and their number tells a tree with little
 // media in it from a broken classifier.
-func classifyAll(ctx context.Context, files []File, workers int) (media, other []File, errs []error) {
+//
+// A file the classifier refuses (a format it knows it cannot name) is still a
+// file with bytes: it is returned as unclassified, for the exact pass only, and
+// its error is kept. One that cannot even be opened is only an error.
+func classifyAll(ctx context.Context, files []File, workers int) (media, other, unclassified []File, errs []error) {
 	if workers < 1 {
 		workers = runtime.NumCPU()
 	}
@@ -149,7 +153,13 @@ func classifyAll(ctx context.Context, files []File, workers int) (media, other [
 			for f := range in {
 				k, err := classify(f.Path)
 				if err != nil {
-					out <- outcome{err: err}
+					o := outcome{err: err}
+					if fh, openErr := os.Open(f.Path); openErr == nil {
+						fh.Close()
+						f.Media = KindOther
+						o.f = f
+					}
+					out <- o
 					continue
 				}
 				f.Media = k
@@ -168,6 +178,9 @@ func classifyAll(ctx context.Context, files []File, workers int) (media, other [
 		switch {
 		case o.err != nil:
 			errs = append(errs, o.err)
+			if o.f.Path != "" {
+				unclassified = append(unclassified, o.f)
+			}
 		case o.f.Media == KindOther:
 			other = append(other, o.f)
 		default:
@@ -176,7 +189,8 @@ func classifyAll(ctx context.Context, files []File, workers int) (media, other [
 	}
 	sort.Slice(media, func(i, j int) bool { return media[i].Path < media[j].Path })
 	sort.Slice(other, func(i, j int) bool { return other[i].Path < other[j].Path })
-	return media, other, errs
+	sort.Slice(unclassified, func(i, j int) bool { return unclassified[i].Path < unclassified[j].Path })
+	return media, other, unclassified, errs
 }
 
 // byKind splits classified files into the three perceptual passes.

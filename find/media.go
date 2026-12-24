@@ -22,4 +22,5 @@ const (
 
 // classify says what a file holds, by reading it. See media.Classify for why
 // an extension is not trusted, and for how little of the file it needs.
-func classify(path string) (Kind, error) { return media.Classify(path) }
+// It is a variable so that a test can make it refuse a file.
+var classify = media.Classify

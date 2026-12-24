@@ -203,8 +203,8 @@ func TestCancellationStopsBetweenFiles(t *testing.T) {
 	for i := 0; i < 500; i++ {
 		files = append(files, File{Path: fixtures + "melody.mp3", Media: KindAudio})
 	}
-	media, other, errs := classifyAll(ctx, files, 4)
-	if n := len(media) + len(other) + len(errs); n != 0 {
+	media, other, unclassified, errs := classifyAll(ctx, files, 4)
+	if n := len(media) + len(other) + len(unclassified) + len(errs); n != 0 {
 		t.Errorf("classifyAll read %d file(s) after cancellation", n)
 	}
 	if hs, skipped, errs := hashAudio(ctx, files, 10, 4); len(hs)+skipped+len(errs) != 0 {

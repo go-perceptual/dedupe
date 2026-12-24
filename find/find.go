@@ -207,13 +207,13 @@ func find(ctx context.Context, roots []string, o Options) (Result, error) {
 	res.Walked = len(found)
 	res.WalkErrors = walkErrs
 
-	files, other, classErrs := classifyAll(ctx, found, o.Workers)
+	files, other, unclassified, classErrs := classifyAll(ctx, found, o.Workers)
 	images, audio, video := byKind(files)
 	res.Images, res.Recordings, res.Videos, res.NotMedia = len(images), len(audio), len(video), len(other)
 	res.ReadErrors = classErrs
 
 	// Identical bytes are duplicates whatever the file holds.
-	exact, claimed, exactErrs := exactGroups(append(append([]File{}, files...), other...))
+	exact, claimed, exactErrs := exactGroups(append(append(append([]File{}, files...), other...), unclassified...))
 	for i := range exact {
 		sortGroup(&exact[i])
 	}

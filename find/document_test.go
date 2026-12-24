@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -81,6 +82,35 @@ func TestIdenticalFilesOfAnyKindAreDuplicates(t *testing.T) {
 		if len(res.Exact) != 1 || !slices.Equal(names(res.Exact[0].Files...), []string{"a.bin", "b.bin"}) || res.NotMedia != 4 {
 			t.Errorf("exactOnly=%v: %+v", exactOnly, res)
 		}
+	}
+}
+
+// A format the classifier refuses is still a file with bytes: the refusal is
+// reported and the file is still compared exactly.
+func TestAClassifyErrorDoesNotRemoveAFileFromExactDuplicates(t *testing.T) {
+	saved := classify
+	t.Cleanup(func() { classify = saved })
+	classify = func(string) (Kind, error) { return KindOther, errors.New("unsupported format") }
+
+	dir := t.TempDir()
+	writeBytes(t, filepath.Join(dir, "a.avif"), []byte(strings.Repeat("A", 3000)))
+	writeBytes(t, filepath.Join(dir, "b.avif"), []byte(strings.Repeat("A", 3000)))
+	for _, exactOnly := range []bool{true, false} {
+		o := DefaultOptions()
+		o.ExactOnly = exactOnly
+		res, err := Find(context.Background(), []string{dir}, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Exact) != 1 || !slices.Equal(names(res.Exact[0].Files...), []string{"a.avif", "b.avif"}) ||
+			len(res.ReadErrors) != 2 || res.NotMedia != 0 {
+			t.Errorf("exactOnly=%v: %+v", exactOnly, res)
+		}
+	}
+	// A file that cannot be opened is one error, not a candidate.
+	_, _, unclassified, errs := classifyAll(context.Background(), []File{{Path: filepath.Join(dir, "absent")}}, 1)
+	if len(unclassified) != 0 || len(errs) != 1 {
+		t.Errorf("%v %v", unclassified, errs)
 	}
 }
 
