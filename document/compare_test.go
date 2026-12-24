@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -191,8 +192,9 @@ func TestCompareStopsWithItsContext(t *testing.T) {
 	for _, asked := range []int{0, 1, 2, 5} {
 		left := asked
 		m, err := Compare(expiring{context.Background(), &left}, docs, Thresholds{})
-		if !errors.Is(err, context.Canceled) || len(m.Similar) != 0 {
-			t.Errorf("after %d: %d pairs, %v", asked, len(m.Similar), err)
+		// No matches at all with the error: find relies on it.
+		if !errors.Is(err, context.Canceled) || !reflect.DeepEqual(m, Matches{}) {
+			t.Errorf("after %d: %+v, %v", asked, m, err)
 		}
 	}
 }

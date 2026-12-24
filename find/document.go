@@ -109,10 +109,9 @@ func documentPass(ctx context.Context, files []File, o Options, claimed map[stri
 	}
 	res.Hashed[KindDocument] = len(prints)
 
-	m, err := document.Compare(ctx, prints, document.Thresholds{Resemblance: o.DocumentResemblance, Containment: o.DocumentContainment})
-	if err != nil {
-		return // ctx ended: Find returns its error
-	}
+	// The only error is ctx's, which comes with no matches and which Find
+	// returns.
+	m, _ := document.Compare(ctx, prints, document.Thresholds{Resemblance: o.DocumentResemblance, Containment: o.DocumentContainment})
 	for _, members := range m.SameText {
 		var g DocumentGroup
 		for _, i := range members {

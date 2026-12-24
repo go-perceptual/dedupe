@@ -20,6 +20,21 @@ func canceled() context.Context {
 	return ctx
 }
 
+// The search of a PDF goes on without looking at the errors of the reader,
+// because what comes with one of them is empty.
+func TestWhatTheReaderCannotResolveIsEmpty(t *testing.T) {
+	broken := func(reader.Ref) (reader.Object, error) { return nil, errors.New("broken") }
+	if o, err := reader.Resolve(reader.Ref{Num: 1}, broken); err == nil || o != nil {
+		t.Errorf("a failed reference gave %v, %v", o, err)
+	}
+	if d, ok := reader.ToDict(nil); ok || d != nil {
+		t.Errorf("nothing gave the dictionary %v", d)
+	}
+	if cat, err := new(reader.Document).Catalog(); err == nil || cat != nil {
+		t.Errorf("no catalogue gave %v, %v", cat, err)
+	}
+}
+
 func TestCompareWithNothingToListStillReportsItsContext(t *testing.T) {
 	docs := prints(t, prose(1, 100), prose(2, 100))
 	if _, err := Compare(canceled(), docs, Thresholds{}); !errors.Is(err, context.Canceled) {

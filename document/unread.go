@@ -84,10 +84,8 @@ func (f *found) entries(names []string) {
 func (f *found) odf(ctx context.Context, data []byte) error {
 	// A cell with a formula and no value type has no stored value.
 	return walkXML(ctx, data, func(tok xml.Token) error {
-		s, ok := tok.(xml.StartElement)
-		if !ok {
-			return nil
-		}
+		// Any other token leaves the zero element, whose name matches no case.
+		s, _ := tok.(xml.StartElement)
 		switch s.Name.Local {
 		case "header", "footer", "header-left", "footer-left", "header-first", "footer-first":
 			f.add(unreadHeaders)
@@ -126,10 +124,7 @@ const (
 // cannot be resolved is passed over: it says nothing either way.
 func (f *found) pdf(ctx context.Context, d *reader.Document, pages int) error {
 	dict := func(o reader.Object) reader.Dict {
-		o, err := d.Resolve(o)
-		if err != nil {
-			return nil
-		}
+		o, _ = d.Resolve(o)      // nil when it fails, which is no dictionary
 		m, _ := reader.ToDict(o) // a stream gives its dictionary
 		return m
 	}
@@ -175,10 +170,7 @@ func (f *found) pdf(ctx context.Context, d *reader.Document, pages int) error {
 			}
 		}
 	}
-	catalog, err := d.Catalog()
-	if err != nil {
-		return nil
-	}
+	catalog, _ := d.Catalog() // nil when there is none: every lookup finds nothing
 	if a, err := d.Resolve(dict(catalog["AcroForm"])["Fields"]); err == nil {
 		if fields, ok := a.(reader.Array); ok && len(fields) > 0 {
 			f.add(unreadForms)
