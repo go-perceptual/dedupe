@@ -114,3 +114,20 @@ func TestAPictureThatCannotBeWalkedIsUnknownNotACrash(t *testing.T) {
 		t.Errorf("no RGBA64At: %q %q", a, c)
 	}
 }
+
+// A file whose walk failed says nothing of what the walk was for.
+func TestAFailedWalkLeavesThePropertiesUnknown(t *testing.T) {
+	var p Properties
+	gifProperties(strings.NewReader("GIF89a\x01\x00\x01\x00\x00\x00\x00"), &p)
+	if p.Transparency != "" || p.Frames != 0 {
+		t.Errorf("a GIF cut before its first frame: %+v", p)
+	}
+	// An RGB PNG of which only what follows IHDR cannot be skipped: the picture
+	// data a walker reading on would find is not believed.
+	head := "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02"
+	p = Properties{}
+	pngProperties(&failsOnce{strings.NewReader(head + "\x00\x00\x00\x00IDAT"), len(head)}, &p)
+	if p.Transparency != "" || p.Frames != 0 {
+		t.Errorf("a PNG cut in its header: %+v", p)
+	}
+}
