@@ -23,6 +23,9 @@ type File struct {
 	Size int64
 	// Media is what the file turned out to HOLD, decided by reading it.
 	Media Kind
+	// Properties are what ranking measured. It is set only for members of a
+	// Near, Audio or Video group, and nil when nothing could be read.
+	Properties *Properties
 }
 
 // Group is a set of files that are duplicates of one another.
@@ -30,9 +33,14 @@ type Group struct {
 	// Kind is "exact" when the bytes are identical, or "near", "audio" or
 	// "video" for the three perceptual passes.
 	Kind string
-	// Files are the members, largest first, so the first is the natural one
-	// to keep.
+	// Files are the members; the first is the one suggested to keep. In a
+	// Near, Audio or Video group it is the one that ranks best on measured
+	// quality (see Reason), ties going to the larger file then the first
+	// path. In an exact group the bytes are the same and the order is by
+	// path.
 	Files []File
+	// Reason says why Files[0] is first.
+	Reason Reason
 	// Distance is the largest perceptual distance inside the group, for the
 	// image pass; 0 otherwise.
 	Distance int

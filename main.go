@@ -50,6 +50,7 @@ func RootCmd() *cobra.Command {
 		audioSeconds   int
 		videoSeconds   int
 		only           string
+		asJSON         bool
 	)
 
 	cmd := &cobra.Command{
@@ -68,6 +69,10 @@ three report files whose content is the same although their bytes differ:
              confident match, unrelated pictures sit around 128
   recordings chroma score — 0.9 or more is the same recording
   video      TMK+PDQF score — 0.7 or more is the same video
+
+In each group the first file, marked keep, is the best one on the properties
+it declares (dimensions, compression, quantisation, bitrate, sample rate...),
+and a line says why. It does not detect upscaling or re-encoding.
 
 dedupe REPORTS. It never deletes, moves or links anything.`,
 		Args:         cobra.MinimumNArgs(1),
@@ -96,7 +101,7 @@ dedupe REPORTS. It never deletes, moves or links anything.`,
 			default:
 				return fmt.Errorf("--only must be image, audio or video, got %q", only)
 			}
-			return run(cmd, args, find.Options{
+			return run(cmd, args, asJSON, find.Options{
 				Threshold:      threshold,
 				MinQuality:     pdq.Quality(minQuality),
 				MinSize:        minSize,
@@ -128,15 +133,19 @@ dedupe REPORTS. It never deletes, moves or links anything.`,
 	f.IntVar(&videoSeconds, "video-seconds", d.VideoSeconds,
 		"compare at most this many seconds of each video")
 	f.StringVar(&only, "only", "", "run one pass only: image, audio or video")
+	f.BoolVar(&asJSON, "json", false, "print the report as JSON")
 	return cmd
 }
 
-func run(cmd *cobra.Command, roots []string, o find.Options) error {
+func run(cmd *cobra.Command, roots []string, asJSON bool, o find.Options) error {
 	w := cmd.OutOrStdout()
 
 	res, err := find.Find(cmd.Context(), roots, o)
 	if err != nil {
 		return err
+	}
+	if asJSON {
+		return writeJSON(w, res)
 	}
 
 	// ⛔ The volume read is printed beside the result. A scan that found
@@ -183,6 +192,13 @@ func report(w interface{ Write([]byte) (int, error) }, exact, near, audio, video
 			for i, f := range g.Files {
 				fmt.Fprintf(w, "    %s %s (%s)\n", keepOrDrop(i), f.Path, bytesOf(f.Size))
 			}
+			// A hand-built Group may carry no reason.
+			if g.Reason.Text != "" {
+				fmt.Fprintf(w, "    why keep: %s\n", g.Reason.Text)
+			}
+			for _, c := range g.Reason.Caveats {
+				fmt.Fprintf(w, "    note: %s\n", c)
+			}
 			total += g.Recoverable()
 		}
 	}
@@ -202,7 +218,7 @@ func report(w interface{ Write([]byte) (int, error) }, exact, near, audio, video
 		fmt.Fprintln(w, "\nno duplicates found")
 		return
 	}
-	fmt.Fprintf(w, "\n%s recoverable in total, keeping the largest of each group\n", bytesOf(total))
+	fmt.Fprintf(w, "\n%s recoverable in total, keeping the first of each group\n", bytesOf(total))
 	fmt.Fprintln(w, "dedupe changes nothing on disk: this is a list to act on, not an action.")
 }
 

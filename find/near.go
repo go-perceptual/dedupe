@@ -121,8 +121,8 @@ func nearGroups(hs []hashed, threshold int, claimed map[string]bool) []Group {
 	return groups
 }
 
-// sortGroup puts the largest file first: it is the one with the most pixels
-// to lose, so it is the natural one to keep.
+// sortGroup puts the largest file first, then by path. It is the order exact
+// groups keep, and the one rank starts from and falls back to.
 func sortGroup(g *Group) {
 	sort.Slice(g.Files, func(i, j int) bool {
 		if g.Files[i].Size != g.Files[j].Size {

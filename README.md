@@ -59,6 +59,57 @@ SAME VIDEO, DIFFERENT BYTES — 1 group(s)
 The cost is one open and one 64 KiB read per file in the tree. That is what
 buys an answer about the tree rather than about its naming conventions.
 
+## Which copy is kept
+
+The first file of each group, marked `keep`, is the best one on what the files
+declare, and the report says why:
+
+```
+    keep  holiday.png (6.1 MB)
+      dup holiday.jpg (2.4 MB)
+    why keep: lossless png vs lossy jpeg
+    note: a lossless file made from a lossy one is not detected
+```
+
+The criteria are applied in order; a tie goes to the next one (the rule of
+dupeGuru's [reprioritize](https://dupeguru.voltaicideas.net/help/en/reprioritize.html)).
+
+| group | criteria, in order |
+|---|---|
+| identical bytes | nothing to compare: largest, then first path |
+| same picture | pixel count; colour over grey; lossless, then lossy, then palette; finer JPEG quantisation; bit depth |
+| same video | full length (within 2 %, at least 0.5 s) over an excerpt; pixel count; bitrate weighted by codec (AVC 1, HEVC 1.5); frame rate |
+| same recording | full length; lossless over lossy; channels; bitrate weighted by codec (MP3 1, AAC 1.3, Opus 1.5); sample rate; bit depth |
+
+Members equal on every criterion stay largest first, then by path.
+
+A criterion is used only when it can be read for **every** member of the group.
+A format or codec this tool does not know is *unknown*, never worst: the
+criterion that needs it is left out for the whole group, and the report says so.
+When nothing decides and something was unreadable, the order is by size then
+path and the reason is `unknown`.
+
+The codec weights are a convention for ordering, not a measurement of your
+files. [Published figures](https://en.wikipedia.org/wiki/High_Efficiency_Video_Coding)
+give HEVC 25 % to 50 % better compression than AVC; the audio weights are this
+tool's own choice.
+
+### What it cannot tell
+
+Everything above is read from headers and sample tables, so:
+
+- an **upscaled** picture or video has more pixels and wins;
+- a PNG or FLAC **made from a lossy file** counts as lossless;
+- a **re-encode** at a finer quantisation or a higher bitrate wins;
+- upmixed, upsampled and frame-interpolated copies win on those criteria.
+
+The report prints the matching `note:` beside the choice. There is no upscaling
+detector: the re-sampling method of
+[Popescu and Farid](https://hfarid.org/downloads/publications/sp05.pdf) is
+reported there on uncompressed or minimally compressed images, which is not what
+a download folder holds. Video bit depth is not ranked (the video pass reads
+8-bit video only).
+
 ## ⛔ It reports. It does not act.
 
 `dedupe` never deletes, moves or links anything, and it has no flag that
@@ -116,6 +167,8 @@ if err != nil {
 }
 for _, g := range res.Exact { // also res.Near, res.Audio, res.Video
 	// g.Files[0] is the one to keep; g.Recoverable() is what the rest free.
+	// g.Reason says why (Code, Text, Caveats); each File.Properties holds
+	// what was read from it (nil in an Exact group, which is not measured).
 }
 ```
 
@@ -153,6 +206,7 @@ before.
 | `--min-size` | 1024 | ignore files smaller than this |
 | `--workers` | one per CPU | parallel hashers |
 | `--exact-only` | off | skip every perceptual pass |
+| `--json` | off | print the report as JSON: the counts, each group with its reason, each file with its properties |
 
 `--min-quality` exists because PDQ reports a quality score precisely so that
 featureless images can be filtered out: a blank thumbnail hashes like every
