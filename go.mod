@@ -3,11 +3,13 @@ module github.com/go-perceptual/dedupe
 go 1.27.4
 
 require (
+	github.com/go-fft/fft v0.35.1
 	github.com/go-perceptual/chroma v0.2.0
 	github.com/go-perceptual/media v0.1.0
 	github.com/go-perceptual/pdq v0.2.0
 	github.com/go-perceptual/tmk v0.1.0
 	github.com/spf13/cobra v1.10.2
+	golang.org/x/image v0.49.0
 )
 
 require (
@@ -21,7 +23,6 @@ require (
 	github.com/go-avkit/decode v0.7.0 // indirect
 	github.com/go-avkit/h264 v0.9.0 // indirect
 	github.com/go-dsp/signal v0.2.0 // indirect
-	github.com/go-fft/fft v0.35.1 // indirect
 	github.com/go-numerics/special v0.4.0 // indirect
 	github.com/go-simd/floats v0.22.0 // indirect
 	github.com/icza/bitio v1.1.0 // indirect
@@ -33,5 +34,5 @@ require (
 	github.com/spf13/pflag v1.0.9 // indirect
 	github.com/tphakala/go-mp3 v0.3.0 // indirect
 	github.com/tphakala/simd v1.16.0 // indirect
-	golang.org/x/sys v0.49.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
