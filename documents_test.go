@@ -60,12 +60,19 @@ func TestTheReportOnDocuments(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"compared the text of 5 document(s)", "SAME TEXT, DIFFERENT BYTES — 1 group(s)",
-		"ONE TEXT INSIDE ANOTHER", "100% of " + at("part.odt"), "SAME WORDING, DIFFERENT FIGURES, NOT duplicates — 1 pair(s)",
-		"NOT COMPARED", at("short.odt") + ": odt: too little text", "recoverable in total",
+		"compared the text of 5 document(s)", "SAME EXTRACTED TEXT, NOT duplicates (only the words were compared) — 1 group(s)",
+		"ONE TEXT INSIDE ANOTHER (an extract or an earlier version), NOT duplicates — 1 pair(s)", "100% of " + at("part.odt"),
+		"SIMILAR TEXT, NOT duplicates — 1 pair(s)\n  resemblance 0.99\n", `differs: "total 100" / "total 200"`,
+		"NOT COMPARED", at("short.odt") + ": odt: too little text",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	// Nothing here has identical bytes: nothing to recover, nothing to keep.
+	for _, not := range []string{"keep ", "recoverable"} {
+		if strings.Contains(out, not) {
+			t.Errorf("%q in\n%s", not, out)
 		}
 	}
 

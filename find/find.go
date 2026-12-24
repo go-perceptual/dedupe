@@ -60,10 +60,12 @@ type Options struct {
 	// KindDocument. Empty runs all four.
 	Only Kind
 	// DocumentResemblance is the shingle resemblance at or above which two
-	// documents are duplicates (above 0, at most 1).
+	// documents are reported as having similar text (at most 1; zero means
+	// document.ResemblanceThreshold).
 	DocumentResemblance float64
 	// DocumentContainment is the share of one document's shingles found in
-	// another at or above which it is reported as an extract of it.
+	// another at or above which it is reported as an extract of it (at most 1;
+	// zero means document.ContainmentThreshold).
 	DocumentContainment float64
 	// DocumentLimits bounds the reading of each document; a zero field takes
 	// its value in document.DefaultLimits.
@@ -106,10 +108,10 @@ func (o Options) Validate() error {
 		return fmt.Errorf("AudioSeconds must be at least 1, got %d", o.AudioSeconds)
 	case o.VideoSeconds < 1:
 		return fmt.Errorf("VideoSeconds must be at least 1, got %d", o.VideoSeconds)
-	case !(o.DocumentResemblance > 0 && o.DocumentResemblance <= 1):
-		return fmt.Errorf("DocumentResemblance must be above 0 and at most 1, got %v", o.DocumentResemblance)
-	case !(o.DocumentContainment > 0 && o.DocumentContainment <= 1):
-		return fmt.Errorf("DocumentContainment must be above 0 and at most 1, got %v", o.DocumentContainment)
+	case !(o.DocumentResemblance >= 0 && o.DocumentResemblance <= 1):
+		return fmt.Errorf("DocumentResemblance must be between 0 and 1, got %v", o.DocumentResemblance)
+	case !(o.DocumentContainment >= 0 && o.DocumentContainment <= 1):
+		return fmt.Errorf("DocumentContainment must be between 0 and 1, got %v", o.DocumentContainment)
 	}
 	switch o.Only {
 	case "", KindImage, KindAudio, KindVideo, KindDocument:
@@ -147,13 +149,16 @@ type Result struct {
 	// a file.
 	Exact, Near, Audio, Video []Group
 
-	// Documents holds the near-duplicate documents, compared by their text;
-	// Score is the lowest resemblance inside the group.
-	Documents []Group
-	// Contained are pairs where one document is an extract or an earlier
-	// version of another. Differing are pairs with nearly the same wording
-	// whose figures clash (two invoices from one template): NOT duplicates.
-	Contained, Differing []DocumentPair
+	// SameText, Similar and Contained are what comparing the text of documents
+	// found: the same words, nearly the same, or one document an extract or an
+	// earlier version of another. ⛔ None of them is a duplicate, and nothing in
+	// them is recoverable: a change of one word, a header, an image or a
+	// formula leaves the text alike. Identical documents are in Exact.
+	SameText           []DocumentGroup
+	Similar, Contained []DocumentPair
+	// SimilarOmitted and ContainedOmitted count the pairs left out of the two
+	// lists, which keep the most alike.
+	SimilarOmitted, ContainedOmitted int
 	// NotCompared are the documents whose text was not compared, with the
 	// reason. ⛔ Nothing is known about their near duplicates; identical
 	// copies of them are still in Exact.

@@ -124,27 +124,48 @@ type file interface {
 // openFile is a variable so that a test can hand Read a file that fails.
 var openFile = func(path string) (file, error) { return os.Open(path) }
 
-// Read returns the text of the document at path and the name of its format.
+// Document is what was read of one file.
+type Document struct {
+	// Text is what is compared. Format names the file's format; it is set, when
+	// known, on an error too.
+	Text, Format string
+	// Unread names what the file holds that Text does not include: headers,
+	// comments, images and so on. An empty list does not say that the text is
+	// all there is to see: layout and drawings made of lines are never read.
+	Unread []string
+}
+
+// unreadByPlugin is what Unread says of a text had from an Extractor of the
+// caller's, which does not tell what it left out.
+const unreadByPlugin = "whatever the plugged-in reader leaves out"
+
+// Read returns the text of the document at path, the name of its format and
+// what was left unread.
 //
 // The format is decided by the content, never by the name. The error is
 // ErrNotDocument for any other kind of file, a *NotCompared for a document
 // whose text cannot be had, and the underlying error when the file cannot be
 // read.
-func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (text, format string, err error) {
+//
+// Read returns when l.Timeout or ctx ends, even if a parser which does not look
+// at its context is still working: that goroutine then runs on, and holds the
+// file's bytes, until the parser returns. Limits bound what it may allocate.
+func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (Document, error) {
 	l = l.orDefaults()
+	none := Document{}
 	f, err := openFile(path)
 	if err != nil {
-		return "", "", err
+		return none, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", "", err
+		return none, err
 	}
 	head := make([]byte, headBytes)
 	n, err := io.ReadFull(f, head)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return "", "", err
+		return none, err
 	}
 	head = head[:n]
 
@@ -156,12 +177,12 @@ func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (text,
 		}
 	}
 	if ex == nil {
-		return "", "", ErrNotDocument
+		return none, ErrNotDocument
 	}
-	format = ex.Format()
-	fail := func(nc *NotCompared) (string, string, error) {
+	format := ex.Format()
+	fail := func(nc *NotCompared) (Document, error) {
 		nc.Path = path
-		return "", nc.Format, nc
+		return Document{Format: nc.Format}, nc
 	}
 	if b, ok := ex.(builtin); ok && b.kind == zipKind {
 		// Only the directory is read here, so that an archive which is not a
@@ -172,7 +193,7 @@ func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (text,
 			return fail(nc)
 		}
 		if err != nil {
-			return "", "", err
+			return none, err
 		}
 	}
 	if info.Size() > l.MaxFileBytes {
@@ -180,13 +201,14 @@ func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (text,
 	}
 	data, err := io.ReadAll(io.LimitReader(io.MultiReader(&sliceReader{head}, f), l.MaxFileBytes+1))
 	if err != nil {
-		return "", "", err
+		return none, err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, l.Timeout)
 	defer cancel()
 	type result struct {
 		text, format string
+		unread       []string
 		err          error
 	}
 	done := make(chan result, 1)
@@ -204,9 +226,12 @@ func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (text,
 		}()
 		r.format = format
 		if b, ok := ex.(builtin); ok {
-			r.text, r.format, r.err = b.read(ctx, data, l, format)
+			u := &found{}
+			r.text, r.format, r.err = b.read(ctx, data, l, format, u)
+			r.unread = u.list()
 		} else {
 			r.text, r.err = ex.Extract(ctx, data, l)
+			r.unread = []string{unreadByPlugin}
 		}
 	}(format)
 	var r result
@@ -217,7 +242,7 @@ func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (text,
 	}
 	if r.err != nil {
 		if errors.Is(r.err, ErrNotDocument) {
-			return "", "", ErrNotDocument
+			return none, ErrNotDocument
 		}
 		var nc *NotCompared
 		switch {
@@ -232,7 +257,7 @@ func Read(ctx context.Context, path string, l Limits, extra ...Extractor) (text,
 	if len(r.text) > l.MaxText {
 		return fail(refuse(r.format, "more than %d bytes of text", l.MaxText))
 	}
-	return r.text, r.format, nil
+	return Document{r.text, r.format, r.unread}, nil
 }
 
 type sliceReader struct{ b []byte }

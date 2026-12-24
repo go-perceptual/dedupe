@@ -2,6 +2,7 @@ package document
 
 import (
 	"cmp"
+	"context"
 	"slices"
 	"strings"
 	"unicode"
@@ -17,7 +18,7 @@ const (
 	// ShingleWords is the number of consecutive words in a shingle.
 	ShingleWords = 3
 	// ResemblanceThreshold is the Jaccard index at or above which two documents
-	// are near duplicates.
+	// are reported as having similar text.
 	ResemblanceThreshold = 0.8
 	// ContainmentThreshold is the share of one document's shingles found in
 	// another at or above which the first is reported as contained in it.
@@ -25,6 +26,9 @@ const (
 	// MinShingles is the fewest distinct shingles a text may have and still be
 	// compared.
 	MinShingles = 30
+	// MaxPairs is how many pairs of each kind Compare lists; the rest are
+	// counted.
+	MaxPairs = 1000
 	// sketchSize is the number of shingles sampled to find candidates, for a
 	// standard error of at most 0.5/sqrt(128) = 0.045.
 	sketchSize = 128
@@ -33,44 +37,85 @@ const (
 	candidateMargin = 0.2
 )
 
+// unspaced are the scripts written without spaces between words. Each of their
+// characters is a token, so that shingles are character n-grams.
+var unspaced = []*unicode.RangeTable{
+	unicode.Han, unicode.Hiragana, unicode.Katakana,
+	unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar,
+}
+
+// alone reports that c is a token by itself.
+func alone(c rune) bool {
+	// U+30FC, the prolonged sound mark, belongs to no one script.
+	return c == 'ー' || unicode.In(c, unspaced...)
+}
+
 // Tokens splits a text into the words that are compared: compatibility
 // normalised (NFKC), case folded, punctuation and spacing dropped. A decimal or
 // grouping mark between two digits stays inside its number.
+//
+// What changes the meaning of a figure is kept, each as a token of its own: a
+// minus sign before a number or a currency, currency signs, mathematical signs
+// and percent. In Chinese, Japanese, Thai and the other scripts written without
+// spaces, every character is a token.
 func Tokens(text string) []string {
 	text = strings.ReplaceAll(text, "\u00ad", "") // soft hyphen
 	text = cases.Fold().String(norm.NFKC.String(text))
 	r := []rune(text)
-	word := func(i int) bool {
-		c := r[i]
-		if unicode.IsLetter(c) || unicode.IsDigit(c) || unicode.IsMark(c) {
-			return true
-		}
-		return (c == '.' || c == ',') && i > 0 && i+1 < len(r) && unicode.IsDigit(r[i-1]) && unicode.IsDigit(r[i+1])
-	}
 	var out []string
-	start := -1
-	for i := range r {
-		switch {
-		case word(i):
-			if start < 0 {
-				start = i
-			}
-		case start >= 0:
-			out = append(out, string(r[start:i]))
+	start, single := -1, false
+	flush := func(end int) {
+		if start >= 0 {
+			out = append(out, string(r[start:end]))
 			start = -1
 		}
 	}
-	if start >= 0 {
-		out = append(out, string(r[start:]))
+	inNumber := func(i int) bool {
+		return (r[i] == '.' || r[i] == ',') && i > 0 && i+1 < len(r) && unicode.IsDigit(r[i-1]) && unicode.IsDigit(r[i+1])
 	}
+	minus := func(i int) bool {
+		if r[i] != '-' && r[i] != '−' && r[i] != '–' {
+			return false
+		}
+		if i > 0 && (unicode.IsLetter(r[i-1]) || unicode.IsDigit(r[i-1])) {
+			return false // a hyphen, or a range
+		}
+		return i+1 < len(r) && (unicode.IsDigit(r[i+1]) || unicode.Is(unicode.Sc, r[i+1]))
+	}
+	for i, c := range r {
+		switch {
+		case unicode.IsMark(c):
+			if start < 0 {
+				start, single = i, false
+			}
+		case unicode.IsLetter(c) || unicode.IsDigit(c):
+			if start >= 0 && (single || alone(c)) {
+				flush(i)
+			}
+			if start < 0 {
+				start, single = i, alone(c)
+			}
+		case inNumber(i):
+		case minus(i):
+			flush(i)
+			out = append(out, "-")
+		case unicode.In(c, unicode.Sc, unicode.Sm) || c == '%' || c == '‰':
+			flush(i)
+			out = append(out, string(c))
+		default:
+			flush(i)
+		}
+	}
+	flush(len(r))
 	return out
 }
 
 // Fingerprint is what is kept of one document to compare it.
 type Fingerprint struct {
+	// text is the tokens, separated by spaces: what says that two documents
+	// have the same words, and which words differ.
+	text     string
 	shingles []uint64
-	// figures are the distinct tokens that hold a digit, sorted.
-	figures []string
 }
 
 // Analyze fingerprints a text. It returns false when the text is too short to
@@ -80,32 +125,29 @@ func Analyze(text string) (Fingerprint, bool) {
 }
 
 func analyze(tokens []string, k int) (Fingerprint, bool) {
-	f := Fingerprint{shingles: minhash.Shingles(tokens, k)}
-	for _, t := range tokens {
-		if strings.ContainsFunc(t, unicode.IsDigit) {
-			f.figures = append(f.figures, t)
-		}
-	}
-	slices.Sort(f.figures)
-	f.figures = slices.Compact(f.figures)
+	f := Fingerprint{text: strings.Join(tokens, " "), shingles: minhash.Shingles(tokens, k)}
 	return f, len(f.shingles) >= MinShingles
 }
 
-// replaced reports that each text has a figure the other lacks: an amount, a
-// date or a number was changed, not merely added.
-func replaced(a, b []string) bool {
-	lacks := func(from, in []string) bool {
-		return slices.ContainsFunc(from, func(s string) bool {
-			_, ok := slices.BinarySearch(in, s)
-			return !ok
-		})
-	}
-	return lacks(a, b) && lacks(b, a)
-}
-
-// Thresholds says when two documents are reported.
+// Thresholds says when two documents are reported. A zero field takes its
+// default.
 type Thresholds struct {
 	Resemblance, Containment float64
+	// MaxPairs bounds each list of pairs.
+	MaxPairs int
+}
+
+func (t Thresholds) orDefaults() Thresholds {
+	if t.Resemblance == 0 {
+		t.Resemblance = ResemblanceThreshold
+	}
+	if t.Containment == 0 {
+		t.Containment = ContainmentThreshold
+	}
+	if t.MaxPairs <= 0 {
+		t.MaxPairs = MaxPairs
+	}
+	return t
 }
 
 // Pair is two documents, by index, and how alike their texts are.
@@ -116,109 +158,125 @@ type Pair struct {
 	// Resemblance is the Jaccard index of the two shingle sets; Containment the
 	// share of A found in B.
 	Resemblance, Containment float64
-}
-
-// Cluster is a set of near duplicates.
-type Cluster struct {
-	Members []int
-	// Score is the LOWEST resemblance between two members.
-	Score float64
+	// Changes are the words that differ, at most maxChanges of them; More is
+	// how many further places differ.
+	Changes []Change
+	More    int
 }
 
 // Matches is what Compare found.
+//
+// ⛔ None of it is a duplicate: only the text was compared, and two files with
+// the same words may differ in what they show. Only identical bytes are.
 type Matches struct {
-	// Duplicates are the clusters of near duplicates.
-	Duplicates []Cluster
+	// SameText are the groups of documents whose words are the same, in order.
+	SameText [][]int
+	// Similar are pairs whose words are nearly the same. Each group of SameText
+	// takes part through its first member only.
+	Similar []Pair
 	// Contained are the pairs where one document is an extract or an earlier
-	// version of another without resembling it enough to be a duplicate.
+	// version of another without resembling it enough to be similar.
 	Contained []Pair
-	// Differing are pairs that would have been one of the two above, except
-	// that each has a figure the other lacks: two invoices from one template,
-	// or a revision that changed an amount. They are NOT duplicates.
-	Differing []Pair
+	// SimilarOmitted and ContainedOmitted count the pairs left out of the two
+	// lists, which keep the most alike.
+	SimilarOmitted, ContainedOmitted int
+}
+
+// ranking keeps the best max pairs of a stream, in memory bounded by twice max.
+type ranking struct {
+	pairs        []Pair
+	max, omitted int
+	by           func(Pair) float64
+}
+
+func (r *ranking) add(p Pair) {
+	r.pairs = append(r.pairs, p)
+	if len(r.pairs) >= 2*r.max {
+		r.trim()
+	}
+}
+
+func (r *ranking) trim() {
+	slices.SortFunc(r.pairs, func(x, y Pair) int {
+		return cmp.Or(cmp.Compare(r.by(y), r.by(x)), cmp.Compare(y.Resemblance, x.Resemblance),
+			cmp.Compare(x.A, y.A), cmp.Compare(x.B, y.B))
+	})
+	if len(r.pairs) > r.max {
+		r.omitted += len(r.pairs) - r.max
+		r.pairs = r.pairs[:r.max]
+	}
 }
 
 // Compare finds the documents that say the same thing. Candidates come from a
 // sketch of each document; every one is then verified on the whole shingle sets.
-func Compare(docs []Fingerprint, t Thresholds) Matches {
-	sets := make([][]uint64, len(docs))
-	for i, d := range docs {
-		sets[i] = d.shingles
-	}
+// It returns ctx's error when ctx ends first.
+func Compare(ctx context.Context, docs []Fingerprint, t Thresholds) (Matches, error) {
+	t = t.orDefaults()
 	var m Matches
-	var same []Pair
-	clash := map[[2]int]bool{}
-	for _, c := range minhash.Candidates(sets, sketchSize, min(t.Resemblance, t.Containment)-candidateMargin) {
-		p := Pair{A: c[0], B: c[1]}
-		if len(sets[p.A]) > len(sets[p.B]) {
-			p.A, p.B = p.B, p.A // the smaller is the one that can be contained
-		}
-		p.Resemblance = minhash.Resemblance(sets[p.A], sets[p.B])
-		p.Containment = minhash.Containment(sets[p.A], sets[p.B])
-		duplicate := p.Resemblance >= t.Resemblance
-		if !duplicate && p.Containment < t.Containment {
-			continue
-		}
-		switch {
-		case replaced(docs[p.A].figures, docs[p.B].figures):
-			m.Differing = append(m.Differing, p)
-		case duplicate:
-			same = append(same, p)
-		default:
-			m.Contained = append(m.Contained, p)
-		}
-	}
-	// Two documents whose figures clash must not meet in one cluster through a
-	// third that has none.
-	for _, p := range m.Differing {
-		clash[[2]int{min(p.A, p.B), max(p.A, p.B)}] = true
-	}
-	m.Duplicates = cluster(sets, docs, same)
-	return m
-}
 
-// cluster joins the verified pairs, most alike first, refusing a join that
-// would put two documents with clashing figures together.
-func cluster(sets [][]uint64, docs []Fingerprint, pairs []Pair) []Cluster {
-	slices.SortStableFunc(pairs, func(x, y Pair) int { return cmp.Compare(y.Resemblance, x.Resemblance) })
-	of := map[int]int{} // document to cluster
+	// Documents with the same words are one for the rest: a thousand copies are
+	// one group, not half a million pairs.
+	first := map[string]int{} // text to position in reps
+	var reps []int
 	var groups [][]int
-	members := func(doc int) (int, []int) {
-		g, ok := of[doc]
+	var sets [][]uint64
+	for i, d := range docs {
+		g, ok := first[d.text]
 		if !ok {
-			g = len(groups)
-			of[doc] = g
-			groups = append(groups, []int{doc})
+			g = len(reps)
+			first[d.text] = g
+			reps = append(reps, i)
+			groups = append(groups, nil)
+			sets = append(sets, d.shingles)
 		}
-		return g, groups[g]
+		groups[g] = append(groups[g], i)
 	}
-	for _, p := range pairs {
-		ga, a := members(p.A)
-		gb, b := members(p.B)
-		if ga == gb || slices.ContainsFunc(a, func(x int) bool {
-			return slices.ContainsFunc(b, func(y int) bool { return replaced(docs[x].figures, docs[y].figures) })
-		}) {
-			continue
-		}
-		for _, y := range b {
-			of[y] = ga
-		}
-		groups[ga] = append(a, b...)
-		groups[gb] = nil
-	}
-	var out []Cluster
 	for _, g := range groups {
-		if len(g) < 2 {
-			continue
+		if len(g) > 1 {
+			m.SameText = append(m.SameText, g)
 		}
-		slices.Sort(g)
-		c := Cluster{Members: g, Score: 1}
-		for i, a := range g {
-			for _, b := range g[i+1:] {
-				c.Score = min(c.Score, minhash.Resemblance(sets[a], sets[b]))
-			}
-		}
-		out = append(out, c)
 	}
-	return out
+
+	similar := &ranking{max: t.MaxPairs, by: func(p Pair) float64 { return p.Resemblance }}
+	contained := &ranking{max: t.MaxPairs, by: func(p Pair) float64 { return p.Containment }}
+	share := min(t.Resemblance, t.Containment) - candidateMargin
+	n := 0
+	minhash.EachCandidate(sets, sketchSize, share, func(a, b int) bool {
+		if n++; n%256 == 0 && ctx.Err() != nil {
+			return false
+		}
+		if len(sets[a]) > len(sets[b]) {
+			a, b = b, a // the smaller is the one that can be contained
+		}
+		p := Pair{A: reps[a], B: reps[b]}
+		p.Resemblance = minhash.Resemblance(sets[a], sets[b])
+		p.Containment = minhash.Containment(sets[a], sets[b])
+		switch {
+		case p.Resemblance >= t.Resemblance:
+			p.A, p.B = min(p.A, p.B), max(p.A, p.B) // neither is inside the other: input order
+			similar.add(p)
+		case p.Containment >= t.Containment:
+			contained.add(p)
+		}
+		return true
+	})
+	similar.trim()
+	contained.trim()
+	m.Similar, m.SimilarOmitted = similar.pairs, similar.omitted
+	m.Contained, m.ContainedOmitted = contained.pairs, contained.omitted
+
+	// The words that differ are worked out only for the pairs that are listed.
+	for _, list := range [][]Pair{m.Similar, m.Contained} {
+		for i := range list {
+			if ctx.Err() != nil {
+				return Matches{}, ctx.Err()
+			}
+			p := &list[i]
+			p.Changes, p.More = changes(strings.Fields(docs[p.A].text), strings.Fields(docs[p.B].text))
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return Matches{}, err
+	}
+	return m, nil
 }

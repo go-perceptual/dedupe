@@ -45,7 +45,7 @@ func (b builtin) Format() string {
 // Extract makes builtin an Extractor. A ZIP package is taken for an Office
 // Open XML one unless zipFormat, which Read calls first, says otherwise.
 func (b builtin) Extract(ctx context.Context, data []byte, l Limits) (string, error) {
-	text, _, err := b.read(ctx, data, l, b.Format())
+	text, _, err := b.read(ctx, data, l, b.Format(), &found{})
 	return text, err
 }
 
@@ -53,18 +53,19 @@ func (b builtin) Extract(ctx context.Context, data []byte, l Limits) (string, er
 // Office Open XML file, as an OLE2 directory spells it.
 var encryptedPackage = []byte("E\x00n\x00c\x00r\x00y\x00p\x00t\x00e\x00d\x00P\x00a\x00c\x00k\x00a\x00g\x00e\x00")
 
-// read returns the text and the precise name of the format.
-func (b builtin) read(ctx context.Context, data []byte, l Limits, format string) (string, string, error) {
+// read returns the text and the precise name of the format, and notes in u what
+// the file holds that the text does not include.
+func (b builtin) read(ctx context.Context, data []byte, l Limits, format string, u *found) (string, string, error) {
 	out := &textBuf{max: l.MaxText}
 	var err error
 	switch b.kind {
 	case pdfKind:
-		format, err = "pdf", readPDF(ctx, data, l, out)
+		format, err = "pdf", readPDF(ctx, data, l, out, u)
 	case zipKind:
 		if strings.HasPrefix(format, "od") {
-			err = readODF(ctx, data, l, out)
+			err = readODF(ctx, data, l, out, u)
 		} else {
-			format, err = readOOXML(ctx, data, l, out)
+			format, err = readOOXML(ctx, data, l, out, u)
 		}
 	case oleKind:
 		if bytes.Contains(data, encryptedPackage) {
@@ -91,7 +92,7 @@ func decodeBudget(l Limits) reader.DecodeBudget {
 	}
 }
 
-func readPDF(ctx context.Context, data []byte, l Limits, out *textBuf) error {
+func readPDF(ctx context.Context, data []byte, l Limits, out *textBuf, u *found) error {
 	d, err := reader.OpenWithOptions(data, reader.WithDecodeBudget(decodeBudget(l)))
 	if errors.Is(err, reader.ErrWrongPassword) {
 		return errors.New("password required")
@@ -117,7 +118,7 @@ func readPDF(ctx context.Context, data []byte, l Limits, out *textBuf) error {
 			return err
 		}
 	}
-	return nil
+	return u.pdf(ctx, d, pages)
 }
 
 // joinHyphens puts back together the words a layout broke at a line end: a

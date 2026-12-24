@@ -142,14 +142,19 @@ func TestDocumentsAreComparedByTheirText(t *testing.T) {
 	if len(res.Exact) != 1 || !slices.Equal(names(res.Exact[0].Files...), []string{"b.odt", "c.odt"}) {
 		t.Errorf("exact: %+v", res.Exact)
 	}
-	if len(res.Documents) != 1 || !slices.Equal(names(res.Documents[0].Files...), []string{"a.odt", "b.odt"}) || res.Documents[0].Score != 1 {
-		t.Errorf("documents: %+v", res.Documents)
+	// Alike is not identical: neither a nor b is in Exact with the other.
+	if len(res.SameText) != 1 || !slices.Equal(names(res.SameText[0].Files...), []string{"a.odt", "b.odt"}) || len(res.SameText[0].Unread) != 2 {
+		t.Errorf("same text: %+v", res.SameText)
 	}
-	if len(res.Contained) != 2 || filepath.Base(res.Contained[0].A.Path) != "part.odt" {
+	// a and b have the same text, so the extract is paired with one of them.
+	if len(res.Contained) != 1 || filepath.Base(res.Contained[0].A.Path) != "part.odt" {
 		t.Errorf("contained: %+v", res.Contained)
 	}
-	if len(res.Differing) != 1 || !slices.Equal(names(res.Differing[0].A, res.Differing[0].B), []string{"x.odt", "y.odt"}) {
-		t.Errorf("differing: %+v", res.Differing)
+	if len(res.Similar) != 1 || !slices.Equal(names(res.Similar[0].A, res.Similar[0].B), []string{"x.odt", "y.odt"}) {
+		t.Fatalf("similar: %+v", res.Similar)
+	}
+	if c := res.Similar[0].Changes; len(c) != 1 || c[0] != (document.Change{A: "total 100", B: "total 200"}) {
+		t.Errorf("changes: %+v", c)
 	}
 	reasons := map[string]string{}
 	for _, n := range res.NotCompared {
@@ -166,12 +171,12 @@ func TestDocumentsAreComparedByTheirText(t *testing.T) {
 
 	o.Only = KindImage
 	res, err = Find(context.Background(), []string{dir}, o)
-	if err != nil || res.Documents != nil || res.NotCompared != nil || len(res.Exact) != 1 {
+	if err != nil || res.SameText != nil || res.Similar != nil || res.NotCompared != nil || len(res.Exact) != 1 {
 		t.Errorf("--only image ran the document pass: %+v, %v", res, err)
 	}
 	o.Only = KindDocument
 	res, err = Find(context.Background(), []string{dir}, o)
-	if err != nil || len(res.Documents) != 1 {
+	if err != nil || len(res.SameText) != 1 {
 		t.Errorf("--only document: %+v, %v", res, err)
 	}
 }
@@ -214,7 +219,7 @@ func TestAnExtractorFromTheCallerIsUsed(t *testing.T) {
 
 func TestDocumentThresholdsAreValidated(t *testing.T) {
 	for _, mutate := range []func(*Options){
-		func(o *Options) { o.DocumentResemblance = 0 },
+		func(o *Options) { o.DocumentResemblance = -0.1 },
 		func(o *Options) { o.DocumentContainment = 1.5 },
 	} {
 		o := DefaultOptions()
@@ -222,5 +227,12 @@ func TestDocumentThresholdsAreValidated(t *testing.T) {
 		if o.Validate() == nil {
 			t.Errorf("accepted %+v", o)
 		}
+	}
+	// Zero means the default, so that Options written before these fields
+	// existed stay valid.
+	o := DefaultOptions()
+	o.DocumentResemblance, o.DocumentContainment = 0, 0
+	if err := o.Validate(); err != nil {
+		t.Error(err)
 	}
 }

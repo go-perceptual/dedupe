@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"runtime"
-	"sort"
 	"sync"
 
 	"github.com/go-perceptual/dedupe/document"
@@ -14,7 +13,8 @@ import (
 // OpenDocument files compared by their text.
 const KindDocument Kind = "document"
 
-// DocumentPair is two documents that are related but are not duplicates.
+// DocumentPair is two documents whose texts are alike. They are NOT duplicates:
+// only their text was compared.
 type DocumentPair struct {
 	// A and B are the two files. In Result.Contained, A is the part and B the
 	// whole.
@@ -22,6 +22,20 @@ type DocumentPair struct {
 	// Resemblance is the Jaccard index of the two shingle sets; Containment
 	// the share of A found in B.
 	Resemblance, Containment float64
+	// Changes are the words that differ, a bounded number of them; MoreChanges
+	// is how many further places differ.
+	Changes     []document.Change
+	MoreChanges int
+	// UnreadA and UnreadB name what each file holds that was not compared.
+	UnreadA, UnreadB []string
+}
+
+// DocumentGroup is documents whose texts have the same words. They are NOT
+// duplicates: only their text was compared.
+type DocumentGroup struct {
+	Files []File
+	// Unread[i] names what Files[i] holds that was not compared.
+	Unread [][]string
 }
 
 // documentWorkers bounds the documents read at once: each may hold its file
@@ -30,8 +44,9 @@ const documentWorkers = 4
 
 type readDocument struct {
 	print    document.Fingerprint
+	unread   []string
 	compared bool
-	unread   *document.NotCompared
+	refused  *document.NotCompared
 	err      error
 }
 
@@ -73,18 +88,20 @@ func documentPass(ctx context.Context, files []File, o Options, claimed map[stri
 
 	var prints []document.Fingerprint
 	var compared []File
+	var unread [][]string
 	documents := 0
 	for i, r := range out {
 		switch {
 		case r.err != nil:
 			res.ReadErrors = append(res.ReadErrors, r.err)
-		case r.unread != nil:
+		case r.refused != nil:
 			documents++
-			res.NotCompared = append(res.NotCompared, *r.unread)
+			res.NotCompared = append(res.NotCompared, *r.refused)
 		case r.compared:
 			documents++
 			prints = append(prints, r.print)
 			compared = append(compared, candidates[i])
+			unread = append(unread, r.unread)
 		}
 	}
 	if documents == 0 {
@@ -92,25 +109,31 @@ func documentPass(ctx context.Context, files []File, o Options, claimed map[stri
 	}
 	res.Hashed[KindDocument] = len(prints)
 
-	m := document.Compare(prints, document.Thresholds{Resemblance: o.DocumentResemblance, Containment: o.DocumentContainment})
-	for _, c := range m.Duplicates {
-		g := Group{Kind: "document", Score: c.Score}
-		for _, i := range c.Members {
-			g.Files = append(g.Files, compared[i])
-		}
-		sortGroup(&g)
-		res.Documents = append(res.Documents, g)
+	m, err := document.Compare(ctx, prints, document.Thresholds{Resemblance: o.DocumentResemblance, Containment: o.DocumentContainment})
+	if err != nil {
+		return // ctx ended: Find returns its error
 	}
-	sort.SliceStable(res.Documents, func(i, j int) bool {
-		return res.Documents[i].Recoverable() > res.Documents[j].Recoverable()
-	})
+	for _, members := range m.SameText {
+		var g DocumentGroup
+		for _, i := range members {
+			g.Files = append(g.Files, compared[i])
+			g.Unread = append(g.Unread, unread[i])
+		}
+		res.SameText = append(res.SameText, g)
+	}
 	pairs := func(in []document.Pair) (out []DocumentPair) {
 		for _, p := range in {
-			out = append(out, DocumentPair{compared[p.A], compared[p.B], p.Resemblance, p.Containment})
+			out = append(out, DocumentPair{
+				A: compared[p.A], B: compared[p.B],
+				Resemblance: p.Resemblance, Containment: p.Containment,
+				Changes: p.Changes, MoreChanges: p.More,
+				UnreadA: unread[p.A], UnreadB: unread[p.B],
+			})
 		}
 		return
 	}
-	res.Contained, res.Differing = pairs(m.Contained), pairs(m.Differing)
+	res.Similar, res.Contained = pairs(m.Similar), pairs(m.Contained)
+	res.SimilarOmitted, res.ContainedOmitted = m.SimilarOmitted, m.ContainedOmitted
 }
 
 // fingerprint reads one file. The zero value is a file that is not a document.
@@ -119,22 +142,22 @@ func fingerprint(ctx context.Context, path string, o Options) readDocument {
 	if o.Extractors != nil {
 		extra = *o.Extractors
 	}
-	text, format, err := document.Read(ctx, path, o.DocumentLimits, extra...)
-	var unread *document.NotCompared
+	doc, err := document.Read(ctx, path, o.DocumentLimits, extra...)
+	var refused *document.NotCompared
 	switch {
 	case errors.Is(err, document.ErrNotDocument):
 		return readDocument{}
-	case errors.As(err, &unread):
-		return readDocument{unread: unread}
+	case errors.As(err, &refused):
+		return readDocument{refused: refused}
 	case err != nil:
 		return readDocument{err: err}
 	}
-	if print, ok := document.Analyze(text); ok {
-		return readDocument{print: print, compared: true}
+	if print, ok := document.Analyze(doc.Text); ok {
+		return readDocument{print: print, unread: doc.Unread, compared: true}
 	}
 	reason := "too little text to compare"
-	if len(document.Tokens(text)) == 0 {
+	if len(document.Tokens(doc.Text)) == 0 {
 		reason = "no text (a scanned or image-only document?)"
 	}
-	return readDocument{unread: &document.NotCompared{Path: path, Format: format, Reason: reason}}
+	return readDocument{refused: &document.NotCompared{Path: path, Format: doc.Format, Reason: reason}}
 }

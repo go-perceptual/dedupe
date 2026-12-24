@@ -11,7 +11,7 @@ import (
 
 func textOf(t *testing.T, name string, data []byte) string {
 	t.Helper()
-	text, _, err := Read(context.Background(), write(t, name, data), Limits{})
+	text, _, err := readText(context.Background(), write(t, name, data), Limits{})
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
@@ -53,17 +53,15 @@ func TestTheMeasurementsBehindTheDefaults(t *testing.T) {
 		{"500 shared words of 700", strings.Join(append(slices.Clone(legal), prose(3, 200)...), "\n"), strings.Join(append(slices.Clone(legal), prose(4, 200)...), "\n")},
 		{"extract (first quarter)", strings.Join(base[:len(base)/4], "\n"), same},
 	}
-	t.Logf("%-26s %s", "pair", "resemblance/containment for k=1..5; figures replaced")
+	t.Logf("%-26s %s", "pair", "resemblance/containment for k=1..5")
 	for _, c := range cases {
 		row := ""
-		var fig bool
 		for k := 1; k <= 5; k++ {
 			a, _ := analyze(Tokens(c.a), k)
 			b, _ := analyze(Tokens(c.b), k)
 			row += "  " + format2(minhash.Resemblance(a.shingles, b.shingles)) + "/" + format2(minhash.Containment(a.shingles, b.shingles))
-			fig = replaced(a.figures, b.figures)
 		}
-		t.Logf("%-26s%s  %v", c.name, row, fig)
+		t.Logf("%-26s%s", c.name, row)
 	}
 }
 

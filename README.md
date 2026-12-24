@@ -124,8 +124,9 @@ for _, g := range res.Exact { // also res.Near, res.Audio, res.Video
 ```
 
 `Result` carries the volume read (`Walked`, `Images`, `Recordings`, `Videos`,
-`NotMedia`, `Hashed`, `Skipped`), the document results (`Documents`,
-`Contained`, `Differing`, `NotCompared`) and the errors (`WalkErrors`, `ReadErrors`)
+`NotMedia`, `Hashed`, `Skipped`), the document results (`SameText`, `Similar`,
+`Contained`, `SimilarOmitted`, `ContainedOmitted`, `NotCompared` — none of them
+duplicates, see [Documents](#documents)) and the errors (`WalkErrors`, `ReadErrors`)
 beside the groups. ⛔ A non-empty error list means the groups are INCOMPLETE,
 exactly as the command's report says: check it before reading "no duplicates"
 as an answer.
@@ -154,8 +155,8 @@ before.
 | `--video-threshold` | 0.7 | TMK score at or above which two videos are the same |
 | `--audio-seconds` | 180 | compare at most this much of each recording |
 | `--video-seconds` | 180 | compare at most this much of each video |
-| `--document-threshold` | 0.8 | shingle resemblance at or above which two documents are the same text |
-| `--containment-threshold` | 0.9 | share of one document found in another at which it is reported as contained |
+| `--document-threshold` | 0.8 | shingle resemblance at or above which two documents are listed as similar text (never as duplicates) |
+| `--containment-threshold` | 0.9 | share of one document found in another at which it is reported as contained (not a duplicate) |
 | `--only` | all | run one pass only: `image`, `audio`, `video` or `document` |
 | `--min-size` | 1024 | ignore files smaller than this |
 | `--workers` | one per CPU | parallel hashers |
@@ -219,9 +220,17 @@ has not saved anything.
 
 ## Documents
 
+⛔ **Text that is alike is never a duplicate.** Only byte-identical files are
+duplicates: only they are counted as recoverable, and only for them is a copy to
+keep proposed. One word ("shall" / "shall not"), a figure, a header or a formula
+can change what a document says while leaving its text almost or exactly the
+same.
+
 The text of each document is extracted, normalised (NFKC, case folding;
-punctuation and spacing dropped, a decimal mark inside a number kept), cut into
-shingles of 3 consecutive words, and compared. A sketch of each document (its
+punctuation and spacing dropped; a decimal mark inside a number, minus signs,
+currency and mathematical symbols, `%` and `‰` kept), cut into shingles of 3
+consecutive words, and compared. In scripts written without spaces (Chinese,
+Japanese, Thai, ...) each character counts as a word. A sketch of each document (its
 128 smallest shingle hashes, see [MinHash](https://en.wikipedia.org/wiki/MinHash))
 proposes candidate pairs; **every candidate is then verified on the whole
 shingle sets**, so a reported score is exact, not an estimate. The sketch can
@@ -235,16 +244,26 @@ still miss a pair.
 | `.pptx` | slide text in slide order; not speaker notes |
 | `.odt`, `.ods`, `.odp` | the body of `content.xml`; annotations, notes and tracked deletions excluded |
 
-Three reports:
+Three reports, none of them a list of duplicates:
 
-- **same text** — resemblance (Jaccard index of the shingle sets) of 0.8 or
-  more. Groups are clustered, and the printed score is the lowest of any two
-  members, so it can be below the threshold.
+- **same extracted text** — the words are equal, one for one. The files differ,
+  and what was not read may differ too.
+- **similar text** — resemblance (Jaccard index of the shingle sets) of 0.8 or
+  more, pair by pair.
 - **one text inside another** — 90 % or more of the smaller document's shingles
   are in the larger: an extract, or an earlier version.
-- **same wording, different figures, NOT duplicates** — either of the above,
-  except that **each** document holds a number the other lacks. Two invoices
-  from one template are this.
+
+Each pair is shown with the words that differ (at most 8 places of 12 words),
+and each file with the parts it holds that were **not read**: headers, footers,
+comments, speaker notes, images, charts, diagrams, embedded files, drawings,
+annotations, form fields, attachments, and formulas (those without a stored
+value are counted). Two files with the same text can differ entirely in these.
+This list is made from what the reader recognises: its absence does not prove
+that two files say the same.
+
+At most 1000 similar pairs and 1000 contained pairs are listed, the most alike
+first, and the number left out is printed. Documents with the same text are
+grouped, and one of them stands for the group in the pairs.
 
 ### How the thresholds were chosen
 
@@ -264,11 +283,8 @@ prints the table), resemblance / containment:
 Single words do not separate unrelated texts from related ones well. With
 3-word shingles 0.8 keeps light edits and leaves the invoices below it. That
 margin is small, and an invoice template with 800 words of terms attached scores
-**0.954**: what holds it back there is the figures rule, not the threshold.
-
-One check against a real producer, not part of the tests: the same words saved
-by LibreOffice as `.xlsx`, `.ods`, `.pptx`, `.odp` and as two PDF exports
-formed one group of six, lowest pair 0.79.
+**0.954**. No threshold tells such a pair from an edited copy, which is why
+neither is called a duplicate.
 
 ### Not compared
 
@@ -282,19 +298,24 @@ are still found:
 - a password;
 - legacy `.doc`, `.xls`, `.ppt` and other OLE2 files (a reader can be plugged in
   through `find.Options.Extractors`), and RTF;
-- a damaged file, a reader that crashed, or a limit exceeded.
+- a damaged file, an archive with two entries of one name, a reader that
+  crashed, or a limit exceeded.
 
 Limits (`document.DefaultLimits`, adjustable through
 `find.Options.DocumentLimits`): 64 MiB per file, 32 MiB per unpacked part,
 128 MiB unpacked in all, 8192 parts, 2000 pages, 1 Mi cells, 8 MiB of text,
-30 s per document. Nothing remote is ever fetched.
+30 s per document, one expansion budget per file whatever its format, 8 MiB for
+the directory of an archive. Nothing remote is ever fetched.
+
+A document that runs past its time is reported as not compared, but Go cannot
+stop the goroutine that parses it, and the PDF and archive openers take no
+context: it runs until it returns. A long-running program reading hostile files
+should read them in a process it can end.
 
 ### Limits of the method
 
-- The figures rule also sets aside a genuine copy in which a date or a number
-  differs, including a spreadsheet and its PDF when the displayed format differs
-  from the stored value. It is listed, not hidden.
-- A document that only **adds** figures is not set aside.
+- A spreadsheet and its PDF export are not the same text when the displayed
+  format of a number differs from the stored value.
 - Text order matters: a wide sheet whose PDF export splits columns over pages
   scores lower than its source.
 - `--min-size` (1024 bytes) applies to documents and to identical files alike;

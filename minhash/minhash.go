@@ -97,13 +97,27 @@ func Containment(a, b []uint64) float64 {
 // The pairs are sorted. The work is linear in the total size of the sets plus
 // the number of sketch elements they share.
 func Candidates(sets [][]uint64, n int, share float64) [][2]int {
+	out := [][2]int{}
+	EachCandidate(sets, n, share, func(a, b int) bool {
+		out = append(out, [2]int{a, b})
+		return true
+	})
+	slices.SortFunc(out, func(x, y [2]int) int { return slices.Compare(x[:], y[:]) })
+	return out
+}
+
+// EachCandidate calls yield once for every pair Candidates would return, a < b,
+// in no set order, until yield returns false. It holds no list of pairs, whose
+// number is quadratic when the sets resemble each other.
+func EachCandidate(sets [][]uint64, n int, share float64, yield func(a, b int) bool) {
 	index := map[uint64][]int{}
 	for i, s := range sets {
 		for _, h := range Sketch(s, n) {
 			index[h] = append(index[h], i)
 		}
 	}
-	found := map[[2]int]bool{}
+	// holds reports that enough of the sample of a is in b.
+	holds := func(a, hits int) bool { return float64(hits) >= share*float64(len(Sketch(sets[a], n))) }
 	hits := map[int]int{}
 	for b, s := range sets {
 		clear(hits)
@@ -115,15 +129,19 @@ func Candidates(sets [][]uint64, n int, share float64) [][2]int {
 			}
 		}
 		for a, c := range hits {
-			if float64(c) >= share*float64(len(Sketch(sets[a], n))) {
-				found[[2]int{min(a, b), max(a, b)}] = true
+			if !holds(a, c) {
+				continue
+			}
+			// A pair is found from either side. When both find it, the turn of
+			// the lower index reports it.
+			if a < b {
+				if other := Intersection(Sketch(sets[b], n), sets[a]); other > 0 && holds(b, other) {
+					continue
+				}
+			}
+			if !yield(min(a, b), max(a, b)) {
+				return
 			}
 		}
 	}
-	out := make([][2]int, 0, len(found))
-	for p := range found {
-		out = append(out, p)
-	}
-	slices.SortFunc(out, func(x, y [2]int) int { return slices.Compare(x[:], y[:]) })
-	return out
 }

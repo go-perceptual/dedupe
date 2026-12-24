@@ -24,7 +24,7 @@ func BenchmarkRead(b *testing.B) {
 			b.SetBytes(int64(len(c.data)))
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, _, err := Read(context.Background(), p, DefaultLimits()); err != nil {
+				if _, _, err := readText(context.Background(), p, DefaultLimits()); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -52,6 +52,6 @@ func BenchmarkAnalyzeCompare(b *testing.B) {
 			}
 			docs[i] = fp
 		}
-		Compare(docs, Thresholds{Resemblance: 0.8, Containment: 0.9})
+		Compare(context.Background(), docs, Thresholds{})
 	}
 }

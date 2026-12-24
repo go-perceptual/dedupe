@@ -69,4 +69,19 @@ func TestCandidates(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("%v", got)
 	}
+
+	var each [][2]int
+	EachCandidate(sets, 128, 0.7, func(a, b int) bool {
+		each = append(each, [2]int{a, b})
+		return true
+	})
+	slices.SortFunc(each, func(a, b [2]int) int { return slices.Compare(a[:], b[:]) })
+	if !slices.Equal(each, want) {
+		t.Errorf("each: %v", each)
+	}
+	calls := 0
+	EachCandidate(sets, 128, 0.7, func(int, int) bool { calls++; return false })
+	if calls != 1 {
+		t.Errorf("%d calls after a refusal", calls)
+	}
 }

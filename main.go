@@ -18,7 +18,9 @@ package main
 import (
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"strings"
 
 	"github.com/go-perceptual/dedupe/find"
 	"github.com/go-perceptual/pdq"
@@ -66,15 +68,21 @@ as .dat and a photograph renamed .thumb are exactly the copies this tool
 exists to find.
 
 Then five passes. The first reports files of ANY kind whose BYTES are identical.
-The other four report files whose content is the same although their bytes
+Three others report files whose content is the same although their bytes
 differ:
 
   pictures   PDQ Hamming distance — 0 is the same picture, 30 or less a
              confident match, unrelated pictures sit around 128
   recordings chroma score — 0.9 or more is the same recording
   video      TMK+PDQF score — 0.7 or more is the same video
-  documents  shingle resemblance of the text of PDF, Word, Excel, PowerPoint
-             and OpenDocument files — 0.8 or more is the same text
+
+The last one compares the TEXT of PDF, Word, Excel, PowerPoint and
+OpenDocument files. ⛔ It never calls two documents duplicates: only identical
+bytes make a document a duplicate. It lists documents with the same extracted
+text, with similar text, and one inside another, shows the words that differ,
+and names what a file holds that was not read (headers, comments, images,
+formulas, notes). None of these is counted as recoverable, and no copy to keep
+is proposed.
 
 A document whose text cannot be compared is listed as NOT COMPARED with the
 reason.
@@ -146,7 +154,7 @@ dedupe REPORTS. It never deletes, moves or links anything.`,
 	f.IntVar(&videoSeconds, "video-seconds", d.VideoSeconds,
 		"compare at most this many seconds of each video")
 	f.Float64Var(&documentThreshold, "document-threshold", d.DocumentResemblance,
-		"shingle resemblance at or above which two documents are the same (0-1)")
+		"shingle resemblance at or above which two documents are listed as similar text, never as duplicates (0-1)")
 	f.Float64Var(&containmentThreshold, "containment-threshold", d.DocumentContainment,
 		"share of a document found in another at or above which it is reported as an extract (0-1)")
 	f.StringVar(&only, "only", "", "run one content pass only: image, audio, video or document")
@@ -218,24 +226,7 @@ func report(w io.Writer, res find.Result) {
 	section("SAME VIDEO, DIFFERENT BYTES", res.Video, func(g Group) string {
 		return fmt.Sprintf(", weakest pair %.4f", g.Score)
 	})
-	section("SAME TEXT, DIFFERENT BYTES", res.Documents, func(g Group) string {
-		return fmt.Sprintf(", weakest pair %.2f", g.Score)
-	})
-
-	// The two lists below are not duplicates, and nothing in them is counted
-	// as recoverable.
-	if len(res.Contained) > 0 {
-		fmt.Fprintf(w, "\nONE TEXT INSIDE ANOTHER (an extract or an earlier version) — %d pair(s)\n", len(res.Contained))
-		for _, p := range res.Contained {
-			fmt.Fprintf(w, "  %.0f%% of %s\n    is in %s\n", 100*p.Containment, p.A.Path, p.B.Path)
-		}
-	}
-	if len(res.Differing) > 0 {
-		fmt.Fprintf(w, "\nSAME WORDING, DIFFERENT FIGURES, NOT duplicates — %d pair(s)\n", len(res.Differing))
-		for _, p := range res.Differing {
-			fmt.Fprintf(w, "  resemblance %.2f\n    %s\n    %s\n", p.Resemblance, p.A.Path, p.B.Path)
-		}
-	}
+	documentMatches(w, res)
 	if len(res.NotCompared) > 0 {
 		fmt.Fprintf(w, "\nNOT COMPARED by text (identical copies are still listed) — %d document(s)\n", len(res.NotCompared))
 		for _, n := range res.NotCompared {
@@ -243,7 +234,7 @@ func report(w io.Writer, res find.Result) {
 		}
 	}
 
-	if len(res.Exact)+len(res.Near)+len(res.Audio)+len(res.Video)+len(res.Documents) == 0 {
+	if len(res.Exact)+len(res.Near)+len(res.Audio)+len(res.Video) == 0 {
 		nothingByContent := res.Images+res.Recordings+res.Videos == 0 && res.Hashed[find.KindDocument] == 0
 		switch {
 		case nothingByContent && len(res.ReadErrors)+len(res.WalkErrors) > 0:
@@ -260,6 +251,64 @@ func report(w io.Writer, res find.Result) {
 	}
 	fmt.Fprintf(w, "\n%s recoverable in total, keeping the largest of each group\n", bytesOf(total))
 	fmt.Fprintln(w, "dedupe changes nothing on disk: this is a list to act on, not an action.")
+}
+
+// documentMatches lists what comparing the text of documents found. ⛔ None of
+// it is a duplicate: no file is marked to keep or to drop, and nothing is
+// counted as recoverable.
+func documentMatches(w io.Writer, res find.Result) {
+	unread := func(path string, parts []string) {
+		if len(parts) > 0 {
+			fmt.Fprintf(w, "      not read in %s: %s\n", path, strings.Join(parts, ", "))
+		}
+	}
+	if len(res.SameText) > 0 {
+		fmt.Fprintf(w, "\nSAME EXTRACTED TEXT, NOT duplicates (only the words were compared) — %d group(s)\n", len(res.SameText))
+		for _, g := range res.SameText {
+			for i, f := range g.Files {
+				lead := "  "
+				if i > 0 {
+					lead = "    "
+				}
+				fmt.Fprintf(w, "%s%s (%s)\n", lead, f.Path, bytesOf(f.Size))
+			}
+			for i, f := range g.Files {
+				unread(f.Path, g.Unread[i])
+			}
+		}
+	}
+	differences := func(p find.DocumentPair) {
+		for _, c := range p.Changes {
+			fmt.Fprintf(w, "      differs: %q / %q\n", c.A, c.B)
+		}
+		if p.MoreChanges > 0 {
+			fmt.Fprintf(w, "      ... and %d more difference(s)\n", p.MoreChanges)
+		}
+		unread(p.A.Path, p.UnreadA)
+		unread(p.B.Path, p.UnreadB)
+	}
+	omitted := func(n int) {
+		if n > 0 {
+			fmt.Fprintf(w, "  %d more pair(s) not listed\n", n)
+		}
+	}
+	if len(res.Similar) > 0 {
+		fmt.Fprintf(w, "\nSIMILAR TEXT, NOT duplicates — %d pair(s)\n", len(res.Similar))
+		for _, p := range res.Similar {
+			// Rounded down: 0.999 must not read as 1.00.
+			fmt.Fprintf(w, "  resemblance %.2f\n    %s\n    %s\n", math.Floor(100*p.Resemblance)/100, p.A.Path, p.B.Path)
+			differences(p)
+		}
+		omitted(res.SimilarOmitted)
+	}
+	if len(res.Contained) > 0 {
+		fmt.Fprintf(w, "\nONE TEXT INSIDE ANOTHER (an extract or an earlier version), NOT duplicates — %d pair(s)\n", len(res.Contained))
+		for _, p := range res.Contained {
+			fmt.Fprintf(w, "  %.0f%% of %s\n    is in %s\n", math.Floor(100*p.Containment), p.A.Path, p.B.Path)
+			differences(p)
+		}
+		omitted(res.ContainedOmitted)
+	}
 }
 
 // keepOrDrop marks the member this tool would keep. It is advice, printed

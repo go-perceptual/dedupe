@@ -45,7 +45,7 @@ func TestAnExhaustedReaderSaysSo(t *testing.T) {
 
 func TestAFileNoReaderMatches(t *testing.T) {
 	refused(t, "plain text", ErrNotDocument.Error(), func() error {
-		_, _, err := Read(context.Background(), write(t, "f", []byte("just text")), Limits{})
+		_, _, err := readText(context.Background(), write(t, "f", []byte("just text")), Limits{})
 		return err
 	})
 }
@@ -86,7 +86,7 @@ func TestAFileThatFailsIsAReadError(t *testing.T) {
 	} {
 		openFile = func(string) (file, error) { return f, nil }
 		refused(t, name, "the disk is gone", func() error {
-			_, _, err := Read(context.Background(), "x", Limits{})
+			_, _, err := readText(context.Background(), "x", Limits{})
 			var nc *NotCompared
 			if errors.As(err, &nc) {
 				return nil // a disk fault is not a property of the document
@@ -95,14 +95,14 @@ func TestAFileThatFailsIsAReadError(t *testing.T) {
 		})
 	}
 	openFile = saved
-	_, _, err := Read(context.Background(), t.TempDir()+"/absent", Limits{})
+	_, _, err := readText(context.Background(), t.TempDir()+"/absent", Limits{})
 	if !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a missing file: %v", err)
 	}
 }
 
 func TestAnExtractorMaySayItIsNoDocument(t *testing.T) {
-	_, _, err := Read(context.Background(), write(t, "f", []byte("\xd0\xcf")), Limits{}, plugin{err: ErrNotDocument})
+	_, _, err := readText(context.Background(), write(t, "f", []byte("\xd0\xcf")), Limits{}, plugin{err: ErrNotDocument})
 	if err != ErrNotDocument {
 		t.Errorf("%v", err)
 	}
@@ -156,13 +156,13 @@ func TestEveryDamageToAPackageIsRefused(t *testing.T) {
 	})
 
 	odfOf := func(data []byte) func() error {
-		return func() error { return readODF(ctx, data, lim, &textBuf{max: lim.MaxText}) }
+		return func() error { return readODF(ctx, data, lim, &textBuf{max: lim.MaxText}, &found{}) }
 	}
 	refused(t, "odf not a zip", "zip", odfOf(junk))
 
 	ooxmlOf := func(data []byte, l Limits) func() error {
 		return func() error {
-			_, err := readOOXML(ctx, data, l, &textBuf{max: l.MaxText})
+			_, err := readOOXML(ctx, data, l, &textBuf{max: l.MaxText}, &found{})
 			return err
 		}
 	}
@@ -240,7 +240,7 @@ func TestTheTextIsExactlyThis(t *testing.T) {
 		t.Fatal(err)
 	}
 	out = &textBuf{max: 100}
-	if err := (ooxml{p, "xl/b.xml"}).readWorkbook(ctx, DefaultLimits(), out); err != nil || out.String() != "a " {
+	if err := (ooxml{p, "xl/b.xml"}).readWorkbook(ctx, DefaultLimits(), out, &found{}); err != nil || out.String() != "a " {
 		t.Errorf("%q %v", out.String(), err)
 	}
 }
@@ -257,7 +257,7 @@ func TestAPDFThatCannotBeReadIsRefused(t *testing.T) {
 	read := func(data []byte) func() error {
 		return func() error {
 			l := DefaultLimits()
-			return readPDF(context.Background(), data, l, &textBuf{max: l.MaxText})
+			return readPDF(context.Background(), data, l, &textBuf{max: l.MaxText}, &found{})
 		}
 	}
 	refused(t, "nothing but a header", "reader", read([]byte("%PDF-1.7\nnothing else")))

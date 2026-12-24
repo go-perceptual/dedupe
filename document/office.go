@@ -15,23 +15,51 @@ import (
 
 const odfPrefix = "application/vnd.oasis.opendocument."
 
+// maxDirectoryBytes bounds what is read of an archive to list its entries. A
+// document of DefaultLimits().MaxParts entries needs a small part of it.
+const maxDirectoryBytes = 8 << 20
+
+// budgetReader refuses to read more than left bytes in all.
+type budgetReader struct {
+	r    io.ReaderAt
+	left int64
+}
+
+var errDirectoryTooLarge = errors.New("the directory of the archive is too large")
+
+func (b *budgetReader) ReadAt(p []byte, off int64) (int, error) {
+	if b.left -= int64(len(p)); b.left < 0 {
+		return 0, errDirectoryTooLarge
+	}
+	return b.r.ReadAt(p, off)
+}
+
 // zipFormat tells a document package from any other ZIP file by its entries,
-// without reading the rest of it.
-func zipFormat(r io.ReaderAt, size int64, head []byte, l Limits) (string, error) {
+// without reading the rest of it. It is given untrusted bytes before any other
+// bound applies, so it has its own.
+func zipFormat(r io.ReaderAt, size int64, head []byte, l Limits) (format string, err error) {
 	looks := bytes.Contains(head, []byte("[Content_Types].xml")) || bytes.Contains(head, []byte(odfPrefix))
-	zr, err := zip.NewReader(r, size)
+	defer func() {
+		if p := recover(); p != nil {
+			format, err = "", refuse("office", "the reader crashed: %v", p)
+		}
+	}()
+	zr, err := zip.NewReader(&budgetReader{r, maxDirectoryBytes}, size)
 	if err != nil {
 		if looks {
 			return "", refuse("office", "damaged package: %v", err)
 		}
 		return "", ErrNotDocument
 	}
-	var format, mime string
+	var mime string
 	for _, f := range zr.File {
 		switch f.Name {
 		case "[Content_Types].xml":
 			format = "ooxml"
 		case "mimetype":
+			if mime != "" {
+				continue // refused below, with every other repeated name
+			}
 			if b, err := readEntry(f, 256); err == nil {
 				mime = strings.TrimSpace(string(b))
 			}
@@ -57,11 +85,22 @@ func zipFormat(r io.ReaderAt, size int64, head []byte, l Limits) (string, error)
 	if len(zr.File) > l.MaxParts {
 		return "", refuse(format, "more than %d parts", l.MaxParts)
 	}
+	// Two entries of one name are read by one program as the first and by
+	// another as the last, and each would be expanded.
+	names := make(map[string]bool, len(zr.File))
+	for _, f := range zr.File {
+		if names[f.Name] {
+			return "", refuse(format, "damaged package: two entries named %.80q", f.Name)
+		}
+		names[f.Name] = true
+	}
 	if format == "epub" || format == "opendocument" {
 		return "", refuse(format, "unsupported format")
 	}
 	return format, nil
 }
+
+var errPartTooLarge = errors.New("a part expands beyond the size limit")
 
 // readEntry decompresses one ZIP entry, refusing more than limit bytes.
 func readEntry(f *zip.File, limit int64) ([]byte, error) {
@@ -75,7 +114,7 @@ func readEntry(f *zip.File, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(b)) > limit {
-		return nil, errors.New("a part expands beyond the size limit")
+		return nil, errPartTooLarge
 	}
 	return b, nil
 }
@@ -197,17 +236,25 @@ func (r rules) read(ctx context.Context, data []byte, out *textBuf) error {
 	})
 }
 
-func readODF(ctx context.Context, data []byte, l Limits, out *textBuf) error {
+func readODF(ctx context.Context, data []byte, l Limits, out *textBuf, u *found) error {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return err
 	}
-	var content []byte
+	u.entries(zr)
+	// One budget for everything this file expands to.
+	left := l.MaxExpandedBytes
+	part := func(f *zip.File) ([]byte, error) {
+		b, err := readEntry(f, min(l.MaxPartBytes, left))
+		left -= int64(len(b))
+		return b, err
+	}
+	var content, styles []byte
 	found := false
 	for _, f := range zr.File {
 		switch f.Name {
 		case "META-INF/manifest.xml":
-			m, err := readEntry(f, l.MaxPartBytes)
+			m, err := part(f)
 			if err != nil {
 				return err
 			}
@@ -215,16 +262,33 @@ func readODF(ctx context.Context, data []byte, l Limits, out *textBuf) error {
 				return errors.New("password required")
 			}
 		case "content.xml":
-			if content, err = readEntry(f, l.MaxPartBytes); err != nil {
+			if content, err = part(f); err != nil {
 				return err
 			}
 			found = true
+		case "styles.xml":
+			// Where headers and footers are. It may be encrypted, so it is
+			// looked at only once the manifest has had its say.
+			if styles, err = part(f); err != nil {
+				return err
+			}
 		}
 	}
 	if !found {
 		return errors.New("damaged package: no content.xml")
 	}
-	return odfRules.read(ctx, content, out)
+	if err := odfRules.read(ctx, content, out); err != nil {
+		return err
+	}
+	for _, p := range [][]byte{content, styles} {
+		if len(p) == 0 {
+			continue
+		}
+		if err := u.odf(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ooxml is an opened Office Open XML package.
@@ -282,19 +346,25 @@ func (o ooxml) ordered(ctx context.Context, kind, element string) ([]string, err
 		return nil, err
 	}
 	var out []string
-	// Each part once: listing one a million times must not read it a million
-	// times.
+	// Each part once: listing one a million times, or under a million ids, must
+	// not read it a million times.
+	seen := map[string]bool{}
 	for _, id := range append(listed, ids...) {
-		if name, ok := parts[id]; ok {
+		if name, ok := parts[id]; ok && !seen[name] {
+			seen[name] = true
 			out = append(out, name)
-			delete(parts, id)
 		}
 	}
 	return out, nil
 }
 
 func (o ooxml) readParts(ctx context.Context, names []string, r rules, out *textBuf) error {
+	seen := map[string]bool{}
 	for _, n := range names {
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
 		data, err := o.pkg.Part(n)
 		if err != nil {
 			return err
@@ -306,7 +376,7 @@ func (o ooxml) readParts(ctx context.Context, names []string, r rules, out *text
 	return nil
 }
 
-func readOOXML(ctx context.Context, data []byte, l Limits, out *textBuf) (string, error) {
+func readOOXML(ctx context.Context, data []byte, l Limits, out *textBuf, u *found) (string, error) {
 	pkg, err := opc.Open(data, opc.Limits{
 		MaxPartBytes:         l.MaxPartBytes,
 		MaxPackageBytes:      l.MaxFileBytes,
@@ -320,6 +390,11 @@ func readOOXML(ctx context.Context, data []byte, l Limits, out *textBuf) (string
 	if err != nil {
 		return "ooxml", err
 	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return "ooxml", err
+	}
+	u.entries(zr)
 	o := ooxml{pkg, main}
 	switch ct := pkg.ContentType(main); {
 	case strings.Contains(ct, "wordprocessingml") || strings.Contains(ct, "ms-word"):
@@ -341,14 +416,14 @@ func readOOXML(ctx context.Context, data []byte, l Limits, out *textBuf) (string
 		}
 		return "pptx", o.readParts(ctx, names, ooxmlRules, out)
 	case strings.Contains(ct, "spreadsheetml") || strings.Contains(ct, "ms-excel"):
-		return "xlsx", o.readWorkbook(ctx, l, out)
+		return "xlsx", o.readWorkbook(ctx, l, out, u)
 	}
 	return "ooxml", errors.New("unsupported format")
 }
 
 // readWorkbook reads cell by cell and never lays a sheet out as a grid: two
 // cells far apart would otherwise ask for billions of empty ones.
-func (o ooxml) readWorkbook(ctx context.Context, l Limits, out *textBuf) error {
+func (o ooxml) readWorkbook(ctx context.Context, l Limits, out *textBuf, u *found) error {
 	var shared []string
 	parts, ids, err := o.related("sharedStrings")
 	if err != nil {
@@ -406,7 +481,7 @@ func (o ooxml) readWorkbook(ctx context.Context, l Limits, out *textBuf) error {
 		}
 		var kind string
 		value := &textBuf{max: l.MaxText}
-		in := false
+		in, formula := false, false
 		err = walkXML(ctx, data, func(tok xml.Token) error {
 			switch t := tok.(type) {
 			case xml.StartElement:
@@ -415,13 +490,18 @@ func (o ooxml) readWorkbook(ctx context.Context, l Limits, out *textBuf) error {
 					if cells++; cells > l.MaxCells {
 						return errors.New("more cells than the limit")
 					}
-					kind = ""
+					kind, formula = "", false
 					value.Reset()
 					for _, a := range t.Attr {
 						if a.Name.Local == "t" {
 							kind = a.Value
 						}
 					}
+				case "f":
+					formula = true
+					u.add(unreadFormulas)
+				case "headerFooter":
+					u.add(unreadHeaders)
 				case "v", "t":
 					in = true
 				}
@@ -432,6 +512,10 @@ func (o ooxml) readWorkbook(ctx context.Context, l Limits, out *textBuf) error {
 				case "c":
 					s := value.String()
 					value.Reset()
+					if formula && s == "" {
+						u.uncached++
+					}
+					formula = false
 					if kind == "s" {
 						i, err := strconv.Atoi(strings.TrimSpace(s))
 						if err != nil || i < 0 || i >= len(shared) {

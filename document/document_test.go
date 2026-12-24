@@ -15,6 +15,12 @@ var sample = prose(5, 400)
 
 func words(text string) []string { return Tokens(text) }
 
+// readText is Read, taken apart.
+func readText(ctx context.Context, path string, l Limits, extra ...Extractor) (string, string, error) {
+	d, err := Read(ctx, path, l, extra...)
+	return d.Text, d.Format, err
+}
+
 // Every format must give the words of the one text, in order.
 func TestEveryFormatReadsTheSameWords(t *testing.T) {
 	want := words(strings.Join(sample, "\n"))
@@ -33,7 +39,7 @@ func TestEveryFormatReadsTheSameWords(t *testing.T) {
 		{"odp", odf(t, "presentation-template", sample), want},
 	} {
 		// The name says nothing: the content decides.
-		text, format, err := Read(context.Background(), write(t, "x.bin", c.data), Limits{})
+		text, format, err := readText(context.Background(), write(t, "x.bin", c.data), Limits{})
 		if err != nil || format != c.format {
 			t.Errorf("%s: format %q, %v", c.format, format, err)
 			continue
@@ -71,7 +77,7 @@ func TestAFileThatCannotBeComparedSaysWhy(t *testing.T) {
 		"broken xml":        {zipOf(t, "mimetype", odfPrefix+"text", "content.xml", "<a><b></a>"), "XML"},
 		"nested too deeply": {zipOf(t, "mimetype", odfPrefix+"text", "content.xml", strings.Repeat("<a>", 300)), "deeply"},
 	} {
-		_, _, err := Read(context.Background(), write(t, "f", c.data), Limits{})
+		_, _, err := readText(context.Background(), write(t, "f", c.data), Limits{})
 		var nc *NotCompared
 		if !errors.As(err, &nc) || !strings.Contains(nc.Reason, c.reason) || nc.Path == "" || nc.Format == "" {
 			t.Errorf("%s: %v", name, err)
@@ -85,15 +91,15 @@ func TestAnythingElseIsNotADocument(t *testing.T) {
 		"empty": nil, "text": []byte("just text"), "zip": plain, "broken zip": plain[:20],
 		"big zip": zipOf(t, "a", "", "b", "", "c", ""),
 	} {
-		_, _, err := Read(context.Background(), write(t, "f", data), Limits{MaxParts: 2})
+		_, _, err := readText(context.Background(), write(t, "f", data), Limits{MaxParts: 2})
 		if !errors.Is(err, ErrNotDocument) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, _, err := Read(context.Background(), t.TempDir()+"/absent", Limits{}); err == nil {
+	if _, _, err := readText(context.Background(), t.TempDir()+"/absent", Limits{}); err == nil {
 		t.Error("a missing file was read")
 	}
-	if _, _, err := Read(context.Background(), t.TempDir(), Limits{}); err == nil || errors.Is(err, ErrNotDocument) {
+	if _, _, err := readText(context.Background(), t.TempDir(), Limits{}); err == nil || errors.Is(err, ErrNotDocument) {
 		t.Errorf("a directory: %v", err)
 	}
 }
@@ -115,7 +121,7 @@ func TestABombIsRefused(t *testing.T) {
 			t.Fatalf("%s: the fixture is not compressed (%d bytes)", name, len(data))
 		}
 		start := time.Now()
-		text, _, err := Read(context.Background(), write(t, "f", data), lim)
+		text, _, err := readText(context.Background(), write(t, "f", data), lim)
 		var nc *NotCompared
 		if !errors.As(err, &nc) || text != "" {
 			t.Errorf("%s: not refused: %d bytes of text, %v", name, len(text), err)
@@ -136,7 +142,7 @@ func TestRepeatedReferencesAreBounded(t *testing.T) {
 		"xl/t.xml", "<sst><si><t>"+strings.Repeat("x", 10000)+"</t></si></sst>")
 	path := write(t, "f", data)
 	for _, lim := range []Limits{{MaxText: 1 << 20}, {MaxCells: 10}} {
-		_, _, err := Read(context.Background(), path, lim)
+		_, _, err := readText(context.Background(), path, lim)
 		var nc *NotCompared
 		if !errors.As(err, &nc) || !strings.Contains(nc.Reason, "limit") {
 			t.Errorf("%+v: %v", lim, err)
@@ -155,7 +161,7 @@ func TestTheOtherLimits(t *testing.T) {
 		"parts": {docx(t, sample), Limits{MaxParts: 2}, "parts"},
 		"text":  {pdf(t, sample, 90, ""), Limits{MaxText: 100}, "limit"},
 	} {
-		_, _, err := Read(context.Background(), write(t, "f", c.data), c.lim)
+		_, _, err := readText(context.Background(), write(t, "f", c.data), c.lim)
 		var nc *NotCompared
 		if !errors.As(err, &nc) || !strings.Contains(nc.Reason, c.want) {
 			t.Errorf("%s: %v", name, err)
@@ -174,7 +180,7 @@ func (stuck) Extract(ctx context.Context, _ []byte, _ Limits) (string, error) {
 
 func TestTheTimeLimit(t *testing.T) {
 	path := write(t, "f", []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"))
-	_, _, err := Read(context.Background(), path, Limits{Timeout: time.Millisecond}, stuck{})
+	_, _, err := readText(context.Background(), path, Limits{Timeout: time.Millisecond}, stuck{})
 	var nc *NotCompared
 	if !errors.As(err, &nc) || !strings.Contains(nc.Reason, "longer than") {
 		t.Errorf("%v", err)
@@ -200,12 +206,12 @@ func (p plugin) Extract(context.Context, []byte, Limits) (string, error) {
 // and its crash stays inside its own file.
 func TestAnExtractorPlugsIn(t *testing.T) {
 	path := write(t, "f", []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"))
-	text, format, err := Read(context.Background(), path, Limits{}, plugin{text: "hello"})
+	text, format, err := readText(context.Background(), path, Limits{}, plugin{text: "hello"})
 	if text != "hello" || format != "doc" || err != nil {
 		t.Errorf("%q %q %v", text, format, err)
 	}
 	for _, p := range []plugin{{panic: true}, {err: errors.New("no")}, {text: "too long"}} {
-		_, _, err := Read(context.Background(), path, Limits{MaxText: 3}, p)
+		_, _, err := readText(context.Background(), path, Limits{MaxText: 3}, p)
 		var nc *NotCompared
 		if !errors.As(err, &nc) || nc.Error() == "" {
 			t.Errorf("%+v: %v", p, err)
@@ -268,7 +274,7 @@ func FuzzRead(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		lim := Limits{MaxFileBytes: 1 << 20, MaxPartBytes: 1 << 20, MaxExpandedBytes: 2 << 20, MaxParts: 64,
 			MaxPages: 8, MaxCells: 1000, MaxText: 1 << 16, Timeout: 5 * time.Second}
-		text, _, err := Read(context.Background(), write(t, "f", data), lim)
+		text, _, err := readText(context.Background(), write(t, "f", data), lim)
 		var nc *NotCompared
 		if errors.As(err, &nc) && strings.Contains(nc.Reason, "crashed") {
 			t.Errorf("a reader crashed: %s", nc.Reason)
