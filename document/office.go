@@ -120,8 +120,6 @@ func entryName(name string) string {
 	return clean
 }
 
-var errPartTooLarge = errors.New("a part expands beyond the size limit")
-
 // readEntry decompresses one ZIP entry, refusing more than limit bytes.
 func readEntry(f *zip.File, limit int64) ([]byte, error) {
 	rc, err := f.Open()
@@ -134,7 +132,7 @@ func readEntry(f *zip.File, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(b)) > limit {
-		return nil, errPartTooLarge
+		return nil, errors.New("a part expands beyond the size limit")
 	}
 	return b, nil
 }
@@ -317,10 +315,12 @@ func readODF(ctx context.Context, data []byte, l Limits, out *textBuf, u *found)
 	return nil
 }
 
-// ooxml is an opened Office Open XML package.
+// ooxml is an opened Office Open XML package. One is made for each file read.
 type ooxml struct {
 	pkg  *opc.Package
 	main string
+	// unread is told what the parts read hold that is not read.
+	unread *found
 }
 
 // related returns the parts the main part refers to with a relationship whose
@@ -384,7 +384,7 @@ func (o ooxml) ordered(ctx context.Context, kind, element string) ([]string, err
 	return out, nil
 }
 
-func (o ooxml) readParts(ctx context.Context, names []string, r rules, out *textBuf, u *found) error {
+func (o ooxml) readParts(ctx context.Context, names []string, r rules, out *textBuf) error {
 	seen := map[string]bool{}
 	for _, n := range names {
 		if seen[n] {
@@ -395,7 +395,7 @@ func (o ooxml) readParts(ctx context.Context, names []string, r rules, out *text
 		if err != nil {
 			return err
 		}
-		if err := r.read(ctx, data, out, u); err != nil {
+		if err := r.read(ctx, data, out, o.unread); err != nil {
 			return err
 		}
 	}
@@ -426,7 +426,7 @@ func readOOXML(ctx context.Context, data []byte, l Limits, out *textBuf, u *foun
 	if err := u.declared(ctx, pkg); err != nil {
 		return "ooxml", err
 	}
-	o := ooxml{pkg, main}
+	o := ooxml{pkg, main, u}
 	switch ct := pkg.ContentType(main); {
 	case strings.Contains(ct, "wordprocessingml") || strings.Contains(ct, "ms-word"):
 		names := []string{main}
@@ -439,13 +439,13 @@ func readOOXML(ctx context.Context, data []byte, l Limits, out *textBuf, u *foun
 				names = append(names, parts[id])
 			}
 		}
-		return "docx", o.readParts(ctx, names, ooxmlRules, out, u)
+		return "docx", o.readParts(ctx, names, ooxmlRules, out)
 	case strings.Contains(ct, "presentationml") || strings.Contains(ct, "ms-powerpoint"):
 		names, err := o.ordered(ctx, "slide", "sldId")
 		if err != nil {
 			return "pptx", err
 		}
-		return "pptx", o.readParts(ctx, names, ooxmlRules, out, u)
+		return "pptx", o.readParts(ctx, names, ooxmlRules, out)
 	case strings.Contains(ct, "spreadsheetml") || strings.Contains(ct, "ms-excel"):
 		return "xlsx", o.readWorkbook(ctx, l, out, u)
 	}

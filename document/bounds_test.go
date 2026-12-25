@@ -230,7 +230,7 @@ func TestEveryDamageToAPackageIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return ooxml{p, main}
+		return ooxml{p, main, nil}
 	}
 	refused(t, "main part missing", "no part", func() error {
 		_, err := o(zipOf(t, "a", "b"), "p.xml").ordered(ctx, "slide", "sldId")
@@ -251,7 +251,7 @@ func TestTheTextIsExactlyThis(t *testing.T) {
 		t.Fatal(err)
 	}
 	out = &textBuf{max: 100}
-	if err := (ooxml{p, "xl/b.xml"}).readWorkbook(ctx, DefaultLimits(), out, &found{}); err != nil || out.String() != "a " {
+	if err := (ooxml{p, "xl/b.xml", nil}).readWorkbook(ctx, DefaultLimits(), out, &found{}); err != nil || out.String() != "a " {
 		t.Errorf("%q %v", out.String(), err)
 	}
 }
