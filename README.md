@@ -78,7 +78,7 @@ dupeGuru's [reprioritize](https://dupeguru.voltaicideas.net/help/en/reprioritize
 | group | criteria, in order |
 |---|---|
 | identical bytes | nothing to compare: largest, then first path |
-| same picture | animation over still; more frames; transparent pixels over none; pixel count; colour over grey; truecolour lossless over lossy and palette; finer JPEG quantisation; bit depth |
+| same picture | a whole file over a damaged one; animation over still; more frames; transparent pixels over none; pixel count; colour over grey; truecolour lossless over lossy and palette; finer JPEG quantisation; bit depth |
 | same video | full length over an excerpt; a sound track over none; pixel count; bitrate weighted by codec (AVC 1, HEVC 1.5); frame rate |
 | same recording | full length; channels; sample rate up to 44.1 kHz; lossless over lossy; bitrate weighted by codec (MP3 1, AAC 1.3, Opus 1.5); bit depth; sample rate above 44.1 kHz |
 
@@ -91,37 +91,51 @@ Members equal on every criterion stay largest first, then by path.
   stored as 1088 lines is 0.74 % more).
 - **Colour** and **transparency** are what the pixels show: a grey picture saved
   as RGB is grey, whatever it declares, and each needs more than one pixel in
-  ten thousand. Every member of a picture group that does not declare itself grey is
-  decoded for this, up to 128 million pixels; above that the property is unknown.
+  ten thousand (fewer transparent ones are counted as none, and a note says so).
+  Every member of a picture group that does not declare itself grey, and every
+  indexed one (a GIF frame may carry its own palette), is decoded for this, up to
+  128 million pixels; above that the property is unknown.
 - **Palette and lossy** tie on compression: a JPEG may have been made from a GIF
   and a GIF from a JPEG. A palette file, greys included, ties the finest JPEG of
   the group, and the report says the two were not compared.
-- The **frame count** of a damaged animation is not compared.
+- A file is **damaged** when it is a GIF whose frames cannot all be read, or an
+  APNG holding fewer frames than it declares (frames are counted up to 65536
+  chunks; beyond that the declared number stands). Truncation is not looked for
+  in other files. The **frame count** of a damaged animation is a lower bound:
+  it can show that the file has more frames than another, never fewer.
 - A video's **sound** is unknown, not absent, when an MPEG-TS lists no audio
   track: the reader leaves out streams it cannot hand over (LATM AAC, DTS, Opus).
 
 ### When nothing is kept
 
-Holding something (animation and its frames, transparency, colour, sound,
-channels) proves a copy better only when nothing points the other way. No file
-is proposed when
+Holding something (a whole file, animation and its frames, transparency, colour,
+sound, channels) proves a copy better only when nothing points the other way. No
+file is proposed when
 
 - a member holds what the best-ranked one lacks, and ranks behind it on an
-  earlier criterion; or
+  earlier criterion;
+- a member is known to hold something that could **not be established** for the
+  best-ranked one. The same applies to its pixel count, duration, compression
+  and audible sample rate (not to JPEG quantisation, bit depth, bitrate, frame
+  rate, or a sample rate above 44.1 kHz: those are quantities, with nothing to
+  lose); or
 - the best-ranked member holds what another lacks, and that other one is
   *clearly* better elsewhere: at most half the pixels, lossy against lossless,
   shorter than full length, or half the audible sample rate.
 
 The report then marks every member `?`, gives both reasons, and counts nothing
-of the group as recoverable. In `--json` the group has `"undecided": true` and
-`"code": "undecided"`, and no file has `keep`.
+of the group as recoverable beyond byte-identical copies. In `--json` the group
+has `"undecided": true` and `"code": "undecided"`, and no file has `keep`.
 
-A criterion is used only when it can be read for **every** member of the group.
-A format or codec this tool does not know is *unknown*, never worst: the
-criterion that needs it is left out for the whole group, and the report says so.
-So one unreadable member can change the order of the others. When nothing
-decides and something was unreadable, the order is by size then path and the
-reason is `unknown`.
+A criterion **orders** a group only when it can be read for every member of it.
+A format or codec this tool does not know is *unknown*, never worst, and the
+report says which criterion was left out. What is known is still read: an
+unreadable third member does not make this tool propose a file that lacks, or
+may lack, what another one is known to hold. It can move another member to the
+front, one that lacks nothing another is known to have, or leave the group
+undecided. When nothing decides and something was unreadable, the order is by
+size then path and the reason is `unknown`; a group with a file that could not
+be read at all, and one that could, is undecided.
 
 When another member does better than the kept one on a criterion that did not
 decide, a `note:` names it and gives both values.

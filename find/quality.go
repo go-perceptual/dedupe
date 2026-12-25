@@ -96,6 +96,8 @@ type Properties struct {
 	colorUnread bool
 	// framesAtLeast: the file is damaged, and Frames counts what could be read.
 	framesAtLeast bool
+	// faintTransparency: some pixels are not opaque, too few to count.
+	faintTransparency bool
 }
 
 // The codes of Reason.Code.
@@ -118,6 +120,7 @@ const (
 	ReasonPath             = "path"              // equal in all: first path
 	ReasonUnknown          = "unknown"           // could not be told: order by size
 	ReasonUndecided        = "undecided"         // measures disagree: keep nothing
+	ReasonDamaged          = "damaged"           // a whole file against a damaged one
 )
 
 // Reason says why a group's first file is first, against the second.
@@ -144,6 +147,11 @@ type criterion struct {
 	// feature marks something a copy holds or has more of, whose loss cannot be
 	// weighed against the other criteria; see conflict.
 	feature bool
+	// has says whether p is known to hold the feature, or anything of what is
+	// measured. nil: a known value above zero.
+	has func(*Properties) bool
+	// partial: a value that is not fully known is still a lower bound.
+	partial bool
 	// clear says whether a is so much better than b that a feature of b does not
 	// settle which of the two is wanted. nil: never.
 	clear func(a, b *Properties) bool
@@ -272,18 +280,23 @@ func imageCriteria(members []*Properties) []criterion {
 		return 1, p.Compression == "lossless"
 	}
 	return []criterion{
+		// A damaged file has lost what nobody can list.
+		presence(ReasonDamaged, "integrity", "",
+			func(p *Properties) (bool, bool) { return !p.framesAtLeast, true },
+			func(a, b *Properties) string { return "a whole file vs a damaged one" }),
 		// What a copy has lost comes first: no number of pixels brings it back.
 		presence(ReasonAnimation, "animation", "",
 			func(p *Properties) (bool, bool) { return p.Frames > 1, p.Frames > 0 },
 			func(a, b *Properties) string { return fmt.Sprintf("%d frames vs %d", a.Frames, b.Frames) }),
 		// A cut animation has lost frames, as a still has.
 		{
-			code: ReasonAnimation, name: "frame count", feature: true,
+			code: ReasonAnimation, name: "frame count", feature: true, partial: true,
+			has:    func(p *Properties) bool { return p.Frames > 1 },
 			caveat: "a duplicated or padded frame is not detected",
 			value: func(p *Properties) (float64, bool) {
 				return float64(p.Frames), p.Frames > 0 && !p.framesAtLeast
 			},
-			text: func(a, b *Properties) string { return fmt.Sprintf("%d frames vs %d", a.Frames, b.Frames) },
+			text: func(a, b *Properties) string { return describeFrames(a) + " frames vs " + describeFrames(b) },
 		},
 		presence(ReasonTransparency, "transparency", "",
 			func(p *Properties) (bool, bool) { return p.Transparency == "used", p.Transparency != "" },
@@ -301,6 +314,7 @@ func imageCriteria(members []*Properties) []criterion {
 		},
 		{
 			code: ReasonJPEGQuantisation, name: "JPEG quantisation",
+			has:    func(p *Properties) bool { return p.Codec == "jpeg" && p.JPEGQuantSum > 0 },
 			caveat: "a re-save at a finer quantisation is not detected",
 			value: func(p *Properties) (float64, bool) {
 				switch {
@@ -321,6 +335,13 @@ func imageCriteria(members []*Properties) []criterion {
 		},
 		bitDepthCriterion,
 	}
+}
+
+func describeFrames(p *Properties) string {
+	if p.framesAtLeast {
+		return fmt.Sprintf("at least %d", p.Frames)
+	}
+	return fmt.Sprint(p.Frames)
 }
 
 func describeImage(p *Properties) string {
@@ -440,6 +461,7 @@ func audioCriteria(members []*Properties) []criterion {
 	channels := number(ReasonChannels, "channels", "channel(s)", "an upmixed recording is not detected",
 		func(p *Properties) int { return p.Channels })
 	channels.feature = true
+	channels.has = func(p *Properties) bool { return p.Channels > 1 }
 	lossless := func(p *Properties) (float64, bool) {
 		if p.Compression == "lossless" {
 			return 1, true
@@ -503,6 +525,26 @@ func rank(g *Group, criteria []criterion) {
 		return false
 	})
 
+	// Among the members that rank equal, one that may be proposed comes first:
+	// the order they were found in must not be what leaves a group undecided.
+	both := conflict(g.Files, criteria)
+	// A file nothing is known about is never passed over that way.
+	unread := slices.ContainsFunc(g.Files, func(f File) bool { return f.Properties == nil })
+	moved := false
+	for i := 1; i < len(g.Files); i++ {
+		if !tied(g.Files[0], g.Files[i], usable) {
+			continue
+		}
+		order := append([]File{g.Files[i]}, g.Files[:i]...)
+		order = append(order, g.Files[i+1:]...)
+		switch other := conflict(order, criteria); {
+		case unread && both == "" && g.Files[i].Properties == nil:
+			both = other
+		case !unread && both != "" && other == "":
+			g.Files, both, moved = order, "", true
+		}
+	}
+
 	best, next := g.Files[0], g.Files[1]
 	decided := -1
 	for i, c := range usable {
@@ -515,7 +557,6 @@ func rank(g *Group, criteria []criterion) {
 	}
 
 	var r Reason
-	both := conflict(g.Files, usable)
 	switch {
 	case both != "":
 		r = Reason{Code: ReasonUndecided, Text: both}
@@ -526,8 +567,12 @@ func rank(g *Group, criteria []criterion) {
 			r.Caveats = append(r.Caveats, c.caveat)
 		}
 	case len(unknown) > 0:
+		order := "order by size then path"
+		if moved {
+			order = "first is one that lacks nothing another is known to have"
+		}
 		r = Reason{Code: ReasonUnknown,
-			Text: "quality unknown (" + strings.Join(unknown, ", ") + " unreadable); order by size then path"}
+			Text: "quality unknown (" + strings.Join(unknown, ", ") + " unreadable); " + order}
 	case best.Size != next.Size:
 		r = Reason{Code: ReasonSize,
 			Text: fmt.Sprintf("measured properties equal; larger file: %d bytes vs %d bytes", best.Size, next.Size)}
@@ -547,7 +592,22 @@ func rank(g *Group, criteria []criterion) {
 	if g.Kind == "near" && paletteAgainstLossy(members) {
 		r.Caveats = append(r.Caveats, paletteCaveat)
 	}
+	for i, p := range members {
+		if p != nil && p.faintTransparency {
+			r.Caveats = append(r.Caveats, fmt.Sprintf("%s has a few transparent pixels (at most 1 in %d), counted as none",
+				nameOf(g.Files, i), colorShare))
+		}
+	}
 	g.Reason = r
+}
+
+// tied says whether no usable criterion puts one of a and b before the other.
+func tied(a, b File, usable []criterion) bool {
+	return !slices.ContainsFunc(usable, func(c criterion) bool {
+		x, _ := c.value(a.Properties)
+		y, _ := c.value(b.Properties)
+		return x != y
+	})
 }
 
 // betterElsewhere says, for each criterion on which another member does better
@@ -637,7 +697,9 @@ func inspectAll(ctx context.Context, groups []Group, props map[string]*Propertie
 			if p == nil {
 				continue
 			}
-			if p.Color != "gray" {
+			// An indexed file can carry palettes its header does not show (a GIF
+			// frame has its own), so "gray" proves nothing for it.
+			if p.Color != "gray" || p.Indexed {
 				colour[f.Path] = true
 			}
 			if !seen[f.Path] && (p.mayBeTransparent || colour[f.Path]) {
@@ -655,6 +717,9 @@ func inspectAll(ctx context.Context, groups []Group, props map[string]*Propertie
 		p := props[path]
 		if p.mayBeTransparent {
 			p.Transparency = q.Transparency
+			if q.Transparency == "few" {
+				p.Transparency, p.faintTransparency = "none", true
+			}
 		}
 		if colour[path] {
 			// Unreadable pixels leave the declared type unproven: unknown. The
@@ -713,12 +778,12 @@ var imageHeaders = map[string]func(r io.Reader, p *Properties){
 func gifProperties(r io.Reader, p *Properties) {
 	p.Compression, p.BitDepth = "lossless", 8
 	frames, transparent, err := gifInfo(r)
+	p.framesAtLeast = err != nil
 	// A damaged file with two whole frames is still an animation.
 	if err != nil && frames < 2 {
 		return
 	}
 	p.Frames, p.mayBeTransparent = frames, transparent
-	p.framesAtLeast = err != nil
 	if !transparent {
 		p.Transparency = "none"
 	}
@@ -789,6 +854,14 @@ func pngProperties(r io.Reader, p *Properties) {
 		return
 	}
 	p.Frames = frames
+	// acTL only declares: count what the file holds.
+	if s, ok := r.(io.ReadSeeker); ok && frames > 1 {
+		if _, err := s.Seek(pngHeaderSize, io.SeekStart); err == nil {
+			if held, all := pngFrameCount(s); all && held < frames {
+				p.Frames, p.framesAtLeast = max(held, 1), true
+			}
+		}
+	}
 	p.mayBeTransparent = chunk || head[25] == 4 || head[25] == 6
 	if !p.mayBeTransparent {
 		p.Transparency = "none"

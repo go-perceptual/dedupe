@@ -52,8 +52,9 @@ func TestAnUndecidedGroupProposesNoFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, text)
 	}
-	for _, want := range []string{"  ?  ", "why nothing is kept: undecided", "color vs gray",
-		"lossless png vs lossy jpeg", "0 B recoverable in total", "1 group(s) undecided"} {
+	for _, want := range []string{"  ?  ", "why nothing is kept: ", "a.jpg has the better colour (color vs gray)",
+		"b.png is better on compression (lossless png vs lossy jpeg)",
+		"0 B recoverable in total, from the decided groups, keeping the file marked keep", "1 group(s) undecided"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text lacks %q:\n%s", want, text)
 		}

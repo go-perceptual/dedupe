@@ -224,7 +224,12 @@ func report(w interface{ Write([]byte) (int, error) }, exact, near, audio, video
 		fmt.Fprintln(w, "\nno duplicates found")
 		return
 	}
-	fmt.Fprintf(w, "\n%s recoverable in total, keeping the first of each group\n", bytesOf(total))
+	// An undecided group has no first to keep, and adds nothing to the total.
+	kept := "keeping the first of each group"
+	if undecided > 0 {
+		kept = "from the decided groups, keeping the file marked keep"
+	}
+	fmt.Fprintf(w, "\n%s recoverable in total, %s\n", bytesOf(total), kept)
 	if undecided > 0 {
 		fmt.Fprintf(w, "%d group(s) undecided (marked ?): no file suggested, nothing counted as recoverable\n", undecided)
 	}

@@ -260,8 +260,20 @@ func TestWhatCannotBeReadKeepsTheOrderItHad(t *testing.T) {
 	known := &Properties{Width: 10, Height: 10, Codec: "png", Compression: "lossless", Color: "color", BitDepth: 8,
 		Frames: 1, Transparency: "none"}
 	g := ranked("near", []int64{200, 100}, nil, known)
-	if g.Files[0].Path != "a" || g.Reason.Code != ReasonUnknown || !strings.Contains(g.Reason.Text, "dimensions") {
+	// Nothing is proposed: what the unreadable one holds cannot be compared.
+	if g.Files[0].Path != "a" || !g.Undecided() || !strings.Contains(g.Reason.Text, "a could not be read") ||
+		!hasCaveat(g, "dimensions not compared") {
 		t.Errorf("unreadable member: first %s, %+v", g.Files[0].Path, g.Reason)
+	}
+	// Whichever of the two is larger.
+	g = ranked("near", []int64{200, 100}, known, nil)
+	if !g.Undecided() || g.Files[0].Path != "a" {
+		t.Errorf("unreadable second: first %s, %+v", g.Files[0].Path, g.Reason)
+	}
+	// Two that cannot be read keep the order they had.
+	g = ranked("near", []int64{200, 100}, nil, nil)
+	if g.Files[0].Path != "a" || g.Reason.Code != ReasonUnknown || !strings.HasSuffix(g.Reason.Text, "order by size then path") {
+		t.Errorf("both unreadable: first %s, %+v", g.Files[0].Path, g.Reason)
 	}
 
 	// A codec nothing here knows is not the worst: bitrate is left out for both,

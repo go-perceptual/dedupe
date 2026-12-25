@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/gif"
@@ -439,17 +440,33 @@ func TestRankingDoesNotDependOnTheOrderOfMembers(t *testing.T) {
 
 // withChunk inserts a chunk after a PNG's header.
 func withChunk(data []byte, kind string, body []byte) []byte {
+	return slices.Concat(data[:33], pngChunk(kind, body), data[33:])
+}
+
+func pngChunk(kind string, body []byte) []byte {
 	chunk := binary.BigEndian.AppendUint32(nil, uint32(len(body)))
 	chunk = append(append(chunk, kind...), body...)
-	chunk = append(chunk, 0, 0, 0, 0) // the CRC, not checked by this reader
-	return slices.Concat(data[:33], chunk, data[33:])
+	return binary.BigEndian.AppendUint32(chunk, crc32.ChecksumIEEE(chunk[4:]))
+}
+
+// apng makes a PNG declare an animation of declared frames and hold held of
+// them, the first being its own picture.
+func apng(data []byte, declared, held int) []byte {
+	control := make([]byte, 26)
+	body := data[:len(data)-12] // without IEND
+	for range held - 1 {
+		body = slices.Concat(body, pngChunk("fcTL", control), pngChunk("fdAT", make([]byte, 8)))
+	}
+	count := binary.BigEndian.AppendUint32(nil, uint32(declared))
+	return slices.Concat(body[:33], pngChunk("acTL", append(count, 0, 0, 0, 0)), pngChunk("fcTL", control),
+		body[33:], data[len(data)-12:])
 }
 
 func TestMeasureImageReadsFramesAndTransparency(t *testing.T) {
 	dir := t.TempDir()
 	opaque := pngBytes(t, disc(8))
 	put(t, dir, "still.png", opaque)
-	put(t, dir, "apng.png", withChunk(opaque, "acTL", []byte{0, 0, 0, 3, 0, 0, 0, 0}))
+	put(t, dir, "apng.png", apng(opaque, 3, 3))
 	put(t, dir, "opaque-alpha.png", withChunk(opaque, "tRNS", []byte{0, 1, 0, 1, 0, 1}))
 	put(t, dir, "cut.png", opaque[:40])
 	for _, c := range []struct {

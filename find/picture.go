@@ -17,6 +17,11 @@ import (
 const (
 	// maxPNGChunks bounds the walk to the first picture data of a PNG.
 	maxPNGChunks = 4096
+	// maxAnimationChunks bounds the count of an animated PNG's frames, whose
+	// data may be cut in many chunks. Past it the declared number stands.
+	maxAnimationChunks = 1 << 16
+	// pngHeaderSize is the signature and the IHDR chunk.
+	pngHeaderSize = 8 + 25
 	// maxGIFFrames bounds the count of a GIF's frames.
 	maxGIFFrames = 1 << 20
 	// colorSpread is how far apart, out of 0xffff, the three channels of a
@@ -150,6 +155,37 @@ func pngInfo(r io.Reader) (frames int, transparency bool, err error) {
 	return 0, false, errBadPNG
 }
 
+// pngFrameCount counts the frames of an animated PNG that have their control
+// chunk and a whole chunk of data. r is after IHDR. all is false when the walk
+// stopped at its bound, the count then being of no use.
+func pngFrameCount(r io.Reader) (frames int, all bool) {
+	b := bufio.NewReader(r)
+	control := false
+	for range maxAnimationChunks {
+		var head [8]byte
+		if _, err := io.ReadFull(b, head[:]); err != nil {
+			return frames, true
+		}
+		length := binary.BigEndian.Uint32(head[:4])
+		if length > 1<<31-1-4 {
+			return frames, true
+		}
+		if _, err := b.Discard(int(length) + 4); err != nil {
+			return frames, true
+		}
+		switch string(head[4:]) {
+		case "fcTL":
+			control = true
+		case "IDAT", "fdAT":
+			if control {
+				frames++
+				control = false
+			}
+		}
+	}
+	return frames, false
+}
+
 // inspectPixels decodes a picture (the first frame of an animation) and says
 // whether any pixel is not opaque and whether it shows colour. "" is unknown,
 // and err says why.
@@ -203,8 +239,11 @@ func pixelsOf(img image.Image) (transparency, content string) {
 			}
 		}
 	}
-	if seeThrough > limit {
+	switch {
+	case seeThrough > limit:
 		transparency = "used"
+	case seeThrough > 0:
+		transparency = "few"
 	}
 	if coloured > limit {
 		content = "color"

@@ -133,6 +133,7 @@ func TestAKeeperThatLacksAFeatureIsNotProposed(t *testing.T) {
 func TestBeingUndecidedDoesNotDependOnTheOrderOfMembers(t *testing.T) {
 	r := rand.New(rand.NewSource(24))
 	pick := func(s ...string) string { return s[r.Intn(len(s))] }
+	verdicts := map[bool]int{}
 	for range 3000 {
 		var ps []*Properties
 		for range 2 + r.Intn(4) {
@@ -144,10 +145,15 @@ func TestBeingUndecidedDoesNotDependOnTheOrderOfMembers(t *testing.T) {
 			})
 		}
 		want := ranked("near", nil, ps...).Reason.Code == "undecided"
+		verdicts[want]++
 		r.Shuffle(len(ps), func(i, j int) { ps[i], ps[j] = ps[j], ps[i] })
 		if got := ranked("near", nil, ps...).Reason.Code == "undecided"; got != want {
 			t.Fatalf("undecided %v then %v: %+v", want, got, ps)
 		}
+	}
+	// Both answers must have been given many times, or this shows nothing.
+	if verdicts[true] < 300 || verdicts[false] < 300 {
+		t.Errorf("undecided %d times, decided %d times", verdicts[true], verdicts[false])
 	}
 }
 
@@ -253,7 +259,8 @@ func TestATransportStreamWithAnUnlistedAudioStreamIsNotSilent(t *testing.T) {
 	put(t, dir, "a.ts", transportStream(t, "clip-360p.mp4", "melody.m4a"))
 	put(t, dir, "b.mp4", withSound(t, "clip-90p.mp4", "melody.m4a"))
 	g := only(t, dir, func(r Result) []Group { return r.Video })
-	wantKeeper(t, g, "a.ts", ReasonPixels, "vs")
+	// a.ts has more pixels, but whether it has the sound of b.mp4 is unknown.
+	wantUndecided(t, g, "b.mp4 is known to have sound", "a.ts is better on dimensions")
 	if got := g.Files[0].Properties.Sound; got != "" {
 		t.Errorf("sound = %q, want unknown", got)
 	}
