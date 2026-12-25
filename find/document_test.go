@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -242,17 +241,14 @@ func TestDocumentThresholdsAreValidated(t *testing.T) {
 
 // deaf is an Extractor that never looks at its context.
 type deaf struct {
-	calls    atomic.Int32
-	release  chan struct{}
-	returned sync.WaitGroup
+	calls   atomic.Int32
+	release chan struct{}
 }
 
 func (d *deaf) Match(head []byte) bool { return bytes.HasPrefix(head, []byte("%deaf")) }
 func (d *deaf) Format() string         { return "deaf" }
 func (d *deaf) Extract(context.Context, []byte, document.Limits) (string, error) {
 	d.calls.Add(1)
-	d.returned.Add(1)
-	defer d.returned.Done()
 	<-d.release
 	return "words", nil
 }
@@ -264,8 +260,25 @@ func TestAScanFinishesWhenNoParserStops(t *testing.T) {
 		writeBytes(t, filepath.Join(dir, strconv.Itoa(i)), []byte("%deaf "+strings.Repeat("x", i)))
 	}
 	d := &deaf{release: make(chan struct{})}
-	defer d.returned.Wait()
-	defer close(d.release)
+	// The parsers are shared by the whole process: leave one free for the tests
+	// that follow. No WaitGroup counted inside Extract can say when, as a parser
+	// may not have reached it yet when Find returns. A read that succeeds can.
+	defer func() {
+		close(d.release)
+		ctx, stop := context.WithTimeout(context.Background(), time.Minute)
+		defer stop()
+		for {
+			_, err := document.Read(ctx, filepath.Join(dir, "0"), document.Limits{}, d)
+			if err == nil {
+				return
+			}
+			if ctx.Err() != nil {
+				t.Error("no parser came back:", err)
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
 	o := DefaultOptions()
 	o.MinSize = 1
 	o.Extractors = &[]document.Extractor{d}

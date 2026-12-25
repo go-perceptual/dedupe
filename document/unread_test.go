@@ -173,6 +173,9 @@ func TestRepeatedEntriesAreRefused(t *testing.T) {
 	refusal(t, "mimetype twice", "two entries named", odf(t, "text", lines, "mimetype", odfPrefix+"spreadsheet"), Limits{})
 	refusal(t, "a docx part", "two entries named",
 		pkg(t, "word/d.xml", "wordprocessingml.document.main+xml", "<a/>", nil, "word/d.xml", "<a/>"), Limits{})
+	// The same bytes twice are named as they are written.
+	refusal(t, "a part written the same way twice", `two entries named "Word/e.xml"`,
+		pkg(t, "word/d.xml", "wordprocessingml.document.main+xml", "<a/>", nil, "Word/e.xml", "<a/>", "Word/e.xml", "<a/>"), Limits{})
 }
 
 // Each part fits, all of them together do not.

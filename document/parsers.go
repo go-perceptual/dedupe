@@ -53,32 +53,31 @@ type slot struct {
 func (p *pool) acquire(ctx context.Context) (*slot, error) {
 	for {
 		p.mu.Lock()
-		if p.running == p.size {
-			changed := p.changed
-			var expired <-chan time.Time
-			if p.abandoned == p.size {
-				wait := p.grace - time.Since(p.stuck)
-				// Refused here, under the lock: left to the timer, a parser
-				// returning first would have the file opened after all.
-				if wait <= 0 {
-					p.mu.Unlock()
-					return nil, errParsersStuck
-				}
-				expired = time.After(wait)
-			}
+		if p.running < p.size {
+			p.running++
 			p.mu.Unlock()
-			p.beforeWait()
-			select {
-			case <-changed:
-			case <-expired:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-			continue
+			return &slot{pool: p}, nil
 		}
-		p.running++
+		changed := p.changed
+		var expired <-chan time.Time
+		if p.abandoned == p.size {
+			wait := p.grace - time.Since(p.stuck)
+			// Refused here, under the lock: left to the timer, a parser
+			// returning first would have the file opened after all.
+			if wait <= 0 {
+				p.mu.Unlock()
+				return nil, errParsersStuck
+			}
+			expired = time.After(wait)
+		}
 		p.mu.Unlock()
-		return &slot{pool: p}, nil
+		p.beforeWait()
+		select {
+		case <-changed:
+		case <-expired:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 

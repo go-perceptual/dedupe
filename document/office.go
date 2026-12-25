@@ -89,12 +89,18 @@ func zipFormat(r io.ReaderAt, size int64, head []byte, l Limits) (format string,
 	// Two entries of one name are read by one program as the first and by
 	// another as the last, and each would be expanded.
 	names := make(map[string]bool, len(zr.File))
+	parts := make(map[string]bool, len(zr.File))
 	for _, f := range zr.File {
+		if names[f.Name] {
+			return "", refuse(format, "damaged package: two entries named %.80q", f.Name)
+		}
+		names[f.Name] = true
+		// Names written differently may still stand for one part.
 		name := entryName(f.Name)
-		if names[name] {
+		if parts[name] {
 			return "", refuse(format, "damaged package: two entries named %.80q", name)
 		}
-		names[name] = true
+		parts[name] = true
 	}
 	if format == "epub" || format == "opendocument" {
 		return "", refuse(format, "unsupported format")
