@@ -50,6 +50,7 @@ func RootCmd() *cobra.Command {
 		audioSeconds   int
 		videoSeconds   int
 		only           string
+		asJSON         bool
 	)
 
 	cmd := &cobra.Command{
@@ -68,6 +69,10 @@ three report files whose content is the same although their bytes differ:
              confident match, unrelated pictures sit around 128
   recordings chroma score — 0.9 or more is the same recording
   video      TMK+PDQF score — 0.7 or more is the same video
+
+In each group the first file, marked keep, is the best one on the properties
+it declares (dimensions, compression, quantisation, bitrate, sample rate...),
+and a line says why. It does not detect upscaling or re-encoding.
 
 dedupe REPORTS. It never deletes, moves or links anything.`,
 		Args:         cobra.MinimumNArgs(1),
@@ -96,7 +101,7 @@ dedupe REPORTS. It never deletes, moves or links anything.`,
 			default:
 				return fmt.Errorf("--only must be image, audio or video, got %q", only)
 			}
-			return run(cmd, args, find.Options{
+			return run(cmd, args, asJSON, find.Options{
 				Threshold:      threshold,
 				MinQuality:     pdq.Quality(minQuality),
 				MinSize:        minSize,
@@ -128,15 +133,19 @@ dedupe REPORTS. It never deletes, moves or links anything.`,
 	f.IntVar(&videoSeconds, "video-seconds", d.VideoSeconds,
 		"compare at most this many seconds of each video")
 	f.StringVar(&only, "only", "", "run one pass only: image, audio or video")
+	f.BoolVar(&asJSON, "json", false, "print the report as JSON")
 	return cmd
 }
 
-func run(cmd *cobra.Command, roots []string, o find.Options) error {
+func run(cmd *cobra.Command, roots []string, asJSON bool, o find.Options) error {
 	w := cmd.OutOrStdout()
 
 	res, err := find.Find(cmd.Context(), roots, o)
 	if err != nil {
 		return err
+	}
+	if asJSON {
+		return writeJSON(w, res)
 	}
 
 	// ⛔ The volume read is printed beside the result. A scan that found
@@ -172,6 +181,7 @@ func run(cmd *cobra.Command, roots []string, o find.Options) error {
 
 func report(w interface{ Write([]byte) (int, error) }, exact, near, audio, video []Group) {
 	var total int64
+	undecided := 0
 
 	section := func(title string, groups []Group, detail func(Group) string) {
 		if len(groups) == 0 {
@@ -181,7 +191,19 @@ func report(w interface{ Write([]byte) (int, error) }, exact, near, audio, video
 		for _, g := range groups {
 			fmt.Fprintf(w, "  %s recoverable%s\n", bytesOf(g.Recoverable()), detail(g))
 			for i, f := range g.Files {
-				fmt.Fprintf(w, "    %s %s (%s)\n", keepOrDrop(i), f.Path, bytesOf(f.Size))
+				fmt.Fprintf(w, "    %s %s (%s)\n", keepOrDrop(g, i), f.Path, bytesOf(f.Size))
+			}
+			why := "why keep"
+			if g.Undecided() {
+				why = "why nothing is kept"
+				undecided++
+			}
+			// A hand-built Group may carry no reason.
+			if g.Reason.Text != "" {
+				fmt.Fprintf(w, "    %s: %s\n", why, g.Reason.Text)
+			}
+			for _, c := range g.Reason.Caveats {
+				fmt.Fprintf(w, "    note: %s\n", c)
 			}
 			total += g.Recoverable()
 		}
@@ -202,14 +224,25 @@ func report(w interface{ Write([]byte) (int, error) }, exact, near, audio, video
 		fmt.Fprintln(w, "\nno duplicates found")
 		return
 	}
-	fmt.Fprintf(w, "\n%s recoverable in total, keeping the largest of each group\n", bytesOf(total))
+	// An undecided group has no first to keep, and adds nothing to the total.
+	kept := "keeping the first of each group"
+	if undecided > 0 {
+		kept = "from the decided groups, keeping the file marked keep"
+	}
+	fmt.Fprintf(w, "\n%s recoverable in total, %s\n", bytesOf(total), kept)
+	if undecided > 0 {
+		fmt.Fprintf(w, "%d group(s) undecided (marked ?): no file suggested, nothing counted as recoverable\n", undecided)
+	}
 	fmt.Fprintln(w, "dedupe changes nothing on disk: this is a list to act on, not an action.")
 }
 
 // keepOrDrop marks the member this tool would keep. It is advice, printed
-// beside every path, never applied.
-func keepOrDrop(i int) string {
-	if i == 0 {
+// beside every path, never applied. In an undecided group no member is marked.
+func keepOrDrop(g Group, i int) string {
+	switch {
+	case g.Undecided():
+		return "  ?  "
+	case i == 0:
 		return "keep "
 	}
 	return "  dup"

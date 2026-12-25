@@ -148,6 +148,7 @@ func Find(ctx context.Context, roots []string, o Options) (Result, error) {
 	if err != nil {
 		return res, err
 	}
+	rankResult(ctx, &res, o.Workers)
 	// One check, after every exit: each pass stops feeding its workers once ctx
 	// is cancelled, so a cancelled scan only finishes quickly with less than the
 	// whole tree, and that must not be returned as an answer.

@@ -59,6 +59,118 @@ SAME VIDEO, DIFFERENT BYTES — 1 group(s)
 The cost is one open and one 64 KiB read per file in the tree. That is what
 buys an answer about the tree rather than about its naming conventions.
 
+## Which copy is kept
+
+The first file of each group, marked `keep`, is the best one on what was read
+from the files, and the report says why. Some groups get no `keep`: see
+*When nothing is kept*.
+
+```
+    keep  holiday.png (6.1 MB)
+      dup holiday.jpg (2.4 MB)
+    why keep: lossless png vs lossy jpeg
+    note: a lossless file made from a lossy one is not detected
+```
+
+The criteria are applied in order; a tie goes to the next one (the rule of
+dupeGuru's [reprioritize](https://dupeguru.voltaicideas.net/help/en/reprioritize.html)).
+
+| group | criteria, in order |
+|---|---|
+| identical bytes | nothing to compare: largest, then first path |
+| same picture | a whole file over a damaged one; animation over still; more frames; transparent pixels over none; pixel count; colour over grey; truecolour lossless over lossy and palette; finer JPEG quantisation; bit depth |
+| same video | full length over an excerpt; a sound track over none; pixel count; bitrate weighted by codec (AVC 1, HEVC 1.5); frame rate |
+| same recording | full length; channels; sample rate up to 44.1 kHz; lossless over lossy; bitrate weighted by codec (MP3 1, AAC 1.3, Opus 1.5); bit depth; sample rate above 44.1 kHz |
+
+Members equal on every criterion stay largest first, then by path.
+
+- **Full length** is within 2 % of the longest member, at least 0.5 s and at
+  most 2 s. Encoders pad by fractions of a second and a cut on a key frame moves
+  by a second or two; 2 % alone would hide 144 s of a two-hour film.
+- **Pixel counts** within 1 % of the largest member are equal (a 1080-line video
+  stored as 1088 lines is 0.74 % more).
+- **Colour** and **transparency** are what the pixels show: a grey picture saved
+  as RGB is grey, whatever it declares, and each needs more than one pixel in
+  ten thousand (fewer transparent ones are counted as none, and a note says so).
+  Every member of a picture group that does not declare itself grey, and every
+  indexed one (a GIF frame may carry its own palette), is decoded for this, up to
+  128 million pixels; above that the property is unknown.
+- **Palette and lossy** tie on compression: a JPEG may have been made from a GIF
+  and a GIF from a JPEG. A palette file, greys included, ties the finest JPEG of
+  the group, and the report says the two were not compared.
+- A file is **damaged** when it is a GIF whose frames cannot all be read, or an
+  APNG holding fewer frames than it declares (frames are counted up to 65536
+  chunks; beyond that the declared number stands). Truncation is not looked for
+  in other files. The **frame count** of a damaged animation is a lower bound:
+  it can show that the file has more frames than another, never fewer.
+- A video's **sound** is unknown, not absent, when an MPEG-TS lists no audio
+  track: the reader leaves out streams it cannot hand over (LATM AAC, DTS, Opus).
+
+### When nothing is kept
+
+Holding something (a whole file, animation and its frames, transparency, colour,
+sound, channels) proves a copy better only when nothing points the other way. No
+file is proposed when
+
+- a member holds what the best-ranked one lacks, and ranks behind it on an
+  earlier criterion;
+- a member is known to hold something that could **not be established** for the
+  best-ranked one. The same applies to its pixel count, duration, compression
+  and audible sample rate (not to JPEG quantisation, bit depth, bitrate, frame
+  rate, or a sample rate above 44.1 kHz: those are quantities, with nothing to
+  lose); or
+- the best-ranked member holds what another lacks, and that other one is
+  *clearly* better elsewhere: at most half the pixels, lossy against lossless,
+  shorter than full length, or half the audible sample rate.
+
+The report then marks every member `?`, gives both reasons, and counts nothing
+of the group as recoverable beyond byte-identical copies. In `--json` the group
+has `"undecided": true` and `"code": "undecided"`, and no file has `keep`.
+
+A criterion **orders** a group only when it can be read for every member of it.
+A format or codec this tool does not know is *unknown*, never worst, and the
+report says which criterion was left out. What is known is still read: an
+unreadable third member does not make this tool propose a file that lacks, or
+may lack, what another one is known to hold. It can move another member to the
+front, one that lacks nothing another is known to have, or leave the group
+undecided. When nothing decides and something was unreadable, the order is by
+size then path and the reason is `unknown`; a group with a file that could not
+be read at all, and one that could, is undecided.
+
+When another member does better than the kept one on a criterion that did not
+decide, a `note:` names it and gives both values.
+
+The codec weights are a convention for ordering, not a measurement of your
+files. [Published figures](https://en.wikipedia.org/wiki/High_Efficiency_Video_Coding)
+give HEVC 25 % to 50 % better compression than AVC; the audio weights are this
+tool's own choice.
+
+### What it cannot tell
+
+Ranking reads what a file declares, plus the pixels for colour and
+transparency, so:
+
+- an **upscaled** picture or video has more pixels and wins;
+- a PNG or FLAC **made from a lossy file** counts as lossless;
+- a **re-encode** at a finer quantisation or a higher bitrate wins;
+- upmixed, upsampled and frame-interpolated copies win on those criteria;
+- a **declared duration** longer than what the file holds is believed;
+- a **silent sound track** counts as sound;
+- between a palette file and a lossy one, which came from the other is unknown;
+- only the first frame of an animation is checked for colour and transparency;
+- a **duplicated or padded frame** counts as a frame.
+
+To rank an audio or video track, its samples are read into memory (one file per
+worker): the container library has no call that sums their sizes from the
+tables alone.
+
+The report prints the matching `note:` beside the choice. There is no upscaling
+detector: the re-sampling method of
+[Popescu and Farid](https://hfarid.org/downloads/publications/sp05.pdf) is
+reported there on uncompressed or minimally compressed images, which is not what
+a download folder holds. Video bit depth is not ranked (the video pass reads
+8-bit video only).
+
 ## ⛔ It reports. It does not act.
 
 `dedupe` never deletes, moves or links anything, and it has no flag that
@@ -115,7 +227,10 @@ if err != nil {
 	return err // a missing root, an invalid option, or ctx cancelled
 }
 for _, g := range res.Exact { // also res.Near, res.Audio, res.Video
-	// g.Files[0] is the one to keep; g.Recoverable() is what the rest free.
+	// g.Files[0] is the one to keep, unless g.Undecided(): then none is
+	// proposed. g.Recoverable() is what the rest free (0 when undecided).
+	// g.Reason says why (Code, Text, Caveats); each File.Properties holds
+	// what was read from it (nil in an Exact group, which is not measured).
 }
 ```
 
@@ -153,6 +268,7 @@ before.
 | `--min-size` | 1024 | ignore files smaller than this |
 | `--workers` | one per CPU | parallel hashers |
 | `--exact-only` | off | skip every perceptual pass |
+| `--json` | off | print the report as JSON: the counts, each group with its reason, each file with its properties |
 
 `--min-quality` exists because PDQ reports a quality score precisely so that
 featureless images can be filtered out: a blank thumbnail hashes like every

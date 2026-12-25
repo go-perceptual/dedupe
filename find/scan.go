@@ -23,6 +23,9 @@ type File struct {
 	Size int64
 	// Media is what the file turned out to HOLD, decided by reading it.
 	Media Kind
+	// Properties are what ranking measured. It is set only for members of a
+	// Near, Audio or Video group, and nil when nothing could be read.
+	Properties *Properties
 }
 
 // Group is a set of files that are duplicates of one another.
@@ -30,9 +33,16 @@ type Group struct {
 	// Kind is "exact" when the bytes are identical, or "near", "audio" or
 	// "video" for the three perceptual passes.
 	Kind string
-	// Files are the members, largest first, so the first is the natural one
-	// to keep.
+	// Files are the members; the first is the one suggested to keep. In a
+	// Near, Audio or Video group it is the one that ranks best on measured
+	// quality (see Reason), ties going to the larger file then the first
+	// path. In an exact group the bytes are the same and the order is by
+	// path.
+	//
+	// ⛔ When Undecided() is true, none is suggested.
 	Files []File
+	// Reason says why Files[0] is first, or why none is suggested.
+	Reason Reason
 	// Distance is the largest perceptual distance inside the group, for the
 	// image pass; 0 otherwise.
 	Distance int
@@ -50,8 +60,13 @@ type Group struct {
 // ⛔ It counts every member but the FIRST, not every member: a duplicate set
 // of three files frees two of them. Reporting the sum of the whole group is
 // the easy mistake, and it overstates what the user can actually get back.
+//
+// An undecided group counts for nothing: which member would stay is not known.
 func (g Group) Recoverable() int64 {
 	var n int64
+	if g.Undecided() {
+		return n
+	}
 	for _, f := range g.Files[1:] {
 		n += f.Size
 	}
