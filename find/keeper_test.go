@@ -110,6 +110,15 @@ func TestADamagedGIFDoesNotBeatAWholeOne(t *testing.T) {
 }
 
 // What is known about two members stays known whatever a third one hides.
+// With a member nothing is known about, no criterion ranks the group: what two
+// others hold against each other is still said as such, both sides of it.
+func TestAThirdUnknownMemberLeavesBothSidesSaid(t *testing.T) {
+	colour := &Properties{Width: 320, Height: 320, Codec: "jpeg", Compression: "lossy", Color: "color"}
+	grey := &Properties{Width: 320, Height: 320, Codec: "png", Compression: "lossless", Color: "gray"}
+	wantUndecided(t, ranked("near", nil, colour, grey, &Properties{}),
+		"a has the better colour", "b is better on compression")
+}
+
 func TestAThirdUnknownMemberDoesNotHideASound(t *testing.T) {
 	v := func(side, bitrate int, sound string) *Properties {
 		return &Properties{Width: side * 16 / 9, Height: side, Codec: "avc1", Compression: "lossy", Duration: 10,
