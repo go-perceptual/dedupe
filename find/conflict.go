@@ -5,6 +5,7 @@ package find
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 )
 
 // Undecided says that no member can be proposed for keeping: one member holds
@@ -46,18 +47,78 @@ func knownForAll(files []File, c criterion) bool {
 }
 
 // conflict returns both reasons why the first member, the best-ranked one, must
-// not be proposed, or "" when it may be.
+// not be proposed, or "" when it may be. It asks first what contradicts the
+// ranking on the criteria known for every member, then what an unknown value
+// leaves open (conflictUnknown).
+//
+// On the first question, holding a feature proves a copy better only when
+// nothing points the other way:
+//
+//   - a member holds what the first one lacks: the first one ranked above it on
+//     an earlier criterion, and the two cannot be weighed;
+//   - the first one holds what a member lacks, and that member is CLEARLY better
+//     on another criterion (see criterion.clear).
+func conflict(files []File, criteria []criterion) string {
+	kept := files[0].Properties
+	// Empty when the first one could not be read: nothing is then known for all.
+	usable := rankable(files, criteria)
+	say := func(feature, against criterion, holder, other *Properties) string {
+		return bothSides(files, memberOf(files, holder), memberOf(files, other), feature, against)
+	}
+	for _, f := range usable {
+		if !f.feature {
+			continue
+		}
+		mine, _ := f.value(kept)
+		for _, m := range files[1:] {
+			theirs, _ := f.value(m.Properties)
+			for _, c := range usable {
+				switch {
+				case theirs > mine:
+					a, _ := c.value(kept)
+					b, _ := c.value(m.Properties)
+					if a > b {
+						return say(f, c, m.Properties, kept)
+					}
+				case theirs < mine && c.clear != nil && c.clear(m.Properties, kept):
+					return say(f, c, kept, m.Properties)
+				}
+			}
+		}
+	}
+	return conflictUnknown(files, criteria)
+}
+
+// rankable is the criteria known for every member, those that rank the group.
+func rankable(files []File, criteria []criterion) []criterion {
+	var out []criterion
+	for _, c := range criteria {
+		if knownForAll(files, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// memberOf is the index of the member measured as p.
+func memberOf(files []File, p *Properties) int {
+	return slices.IndexFunc(files, func(f File) bool { return f.Properties == p })
+}
+
+// conflictUnknown is what conflict cannot see from the criteria known for every
+// member.
 //
 // ⛔ It reads every criterion, those that could not rank the group too: one
 // unreadable member must not hide what is known about two others.
 //
 //   - what the first one has on a criterion is unknown, and a member is known to
 //     have something there;
-//   - a member holds what the first one lacks;
+//   - a member holds what the first one lacks, on a criterion that could not
+//     rank the group;
 //   - a member is clearly better on a criterion that could not rank the group;
 //   - the first one holds what a member lacks, and that member is CLEARLY better
-//     on another criterion (see criterion.clear).
-func conflict(files []File, criteria []criterion) string {
+//     on another criterion, one of the two not ranking the group.
+func conflictUnknown(files []File, criteria []criterion) string {
 	kept := files[0].Properties
 	if kept == nil {
 		for i, m := range files[1:] {
@@ -82,6 +143,8 @@ func conflict(files []File, criteria []criterion) string {
 				if (f.feature || f.clear != nil) && f.shownBy(other) {
 					return unreadFor(files, i+1, f, criteria)
 				}
+			case ranks && f.feature && theirs > mine:
+				// Known for every member: conflict's to answer.
 			// A partial value is a lower bound: it can show more, never less.
 			case (measured || f.partial) && theirs > mine:
 				if f.feature || !ranks && f.clear != nil && f.clear(other, kept) {
@@ -91,6 +154,9 @@ func conflict(files []File, criteria []criterion) string {
 				for _, c := range criteria {
 					_, mineRead := c.read(kept)
 					_, theirsRead := c.read(other)
+					if ranks && knownForAll(files, c) {
+						continue // conflict's to answer
+					}
 					if mineRead && theirsRead && c.clear != nil && c.clear(other, kept) {
 						return bothSides(files, 0, i+1, f, c)
 					}
