@@ -19,12 +19,25 @@ func imageCriterion(t *testing.T, name string) criterion {
 
 func TestACriterionKnowsNothingAboutAFileThatCouldNotBeRead(t *testing.T) {
 	c := imageCriterion(t, "frame count")
-	if v, ok := c.read(nil); v != 0 || ok {
-		t.Errorf("read(nil) = %v, %v, want 0, false", v, ok)
+	// A crash is turned into a failure, each call on its own.
+	survive := func(name string, call func()) {
+		defer func() {
+			if p := recover(); p != nil {
+				t.Errorf("%s: panic: %v", name, p)
+			}
+		}()
+		call()
 	}
-	if c.shownBy(nil) {
-		t.Error("shownBy(nil) = true")
-	}
+	survive("read(nil)", func() {
+		if v, ok := c.read(nil); v != 0 || ok {
+			t.Errorf("read(nil) = %v, %v, want 0, false", v, ok)
+		}
+	})
+	survive("shownBy(nil)", func() {
+		if c.shownBy(nil) {
+			t.Error("shownBy(nil) = true")
+		}
+	})
 	known := File{Properties: &Properties{Frames: 2}}
 	if !knownForAll([]File{known, known}, c) {
 		t.Error("knownForAll = false for two counted files")
@@ -78,7 +91,10 @@ func TestPNGFrameCountStopsAtWhatItCannotRead(t *testing.T) {
 		t.Errorf("cut data chunk: %d, %v, want 1, true", n, all)
 	}
 	// Nothing is taken from after a failed read.
-	if n, all := pngFrameCount(&flaky{chunks: [][]byte{slices.Clone(frame), slices.Clone(frame)}}); n != 1 || !all {
+	// What follows the error would be read as a second frame by a walk that went
+	// on, four bytes further.
+	after := slices.Concat(make([]byte, 4), frame)
+	if n, all := pngFrameCount(&flaky{chunks: [][]byte{slices.Clone(frame), after}}); n != 1 || !all {
 		t.Errorf("failed read: %d, %v, want 1, true", n, all)
 	}
 	// A length no PNG may declare is refused without reading on.
