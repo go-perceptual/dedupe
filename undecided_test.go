@@ -9,6 +9,27 @@ import (
 	"testing"
 )
 
+// A decided group marks its first file, and only that one, as the one to keep.
+func TestADecidedGroupMarksOnlyTheFirstFile(t *testing.T) {
+	base := picture(200, 150, 1)
+	dir := t.TempDir()
+	writeJPEG(t, filepath.Join(dir, "a.jpg"), base, 85)
+	writePNG(t, filepath.Join(dir, "b.png"), base)
+
+	text, err := runCLI(t, dir)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	for mark, name := range map[string]string{"    keep  ": "b.png", "      dup ": "a.jpg"} {
+		if want := mark + filepath.Join(dir, name); !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
+	}
+	if n := strings.Count(text, "keep  "); n != 1 {
+		t.Errorf("%d files marked keep:\n%s", n, text)
+	}
+}
+
 // A colour JPEG and its grey lossless PNG: the text report marks no file to keep,
 // and the JSON one says undecided with every keep false.
 func TestAnUndecidedGroupProposesNoFile(t *testing.T) {
