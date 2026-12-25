@@ -87,11 +87,10 @@ func conflict(files []File, criteria []criterion) string {
 				if f.feature || !ranks && f.clear != nil && f.clear(other, kept) {
 					return better(files, i+1, f, criteria)
 				}
-			case f.feature && measured && theirs < mine:
-				for _, c := range criteria {
-					_, mineRead := c.read(kept)
-					_, theirsRead := c.read(other)
-					if mineRead && theirsRead && c.clear != nil && c.clear(other, kept) {
+			case f.feature && measured:
+				for _, c := range readForBoth(criteria, kept, m.Properties) {
+					switch {
+					case theirs < mine && c.clear != nil && c.clear(m.Properties, kept):
 						return bothSides(files, 0, i+1, f, c)
 					}
 				}
@@ -99,6 +98,30 @@ func conflict(files []File, criteria []criterion) string {
 		}
 	}
 	return ""
+}
+
+// readForBoth is the criteria known for both a and b.
+func readForBoth(criteria []criterion, a, b *Properties) []criterion {
+	var out []criterion
+	for _, c := range criteria {
+		_, aRead := c.read(a)
+		_, bRead := c.read(b)
+		if aRead && bRead {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// rankable is the criteria that can rank this group.
+func rankable(files []File, criteria []criterion) []criterion {
+	var out []criterion
+	for _, c := range criteria {
+		if knownForAll(files, c) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // nameOf is the base name of files[i], or its path when another shares it.
@@ -124,10 +147,10 @@ func bothSides(files []File, holder, other int, feature, against criterion) stri
 // better says that files[i] does better than the first on c, and on what the
 // first came first, if on anything.
 func better(files []File, i int, c criterion, criteria []criterion) string {
-	for _, d := range criteria {
+	for _, d := range rankable(files, criteria) {
 		a, _ := d.read(files[0].Properties)
 		b, _ := d.read(files[i].Properties)
-		if a > b && knownForAll(files, d) {
+		if a > b {
 			return bothSides(files, i, 0, c, d)
 		}
 	}
@@ -140,10 +163,10 @@ func better(files []File, i int, c criterion, criteria []criterion) string {
 func unreadFor(files []File, i int, c criterion, criteria []criterion) string {
 	text := fmt.Sprintf("%s is known to have %s, which could not be established for %s",
 		nameOf(files, i), c.name, nameOf(files, 0))
-	for _, d := range criteria {
+	for _, d := range rankable(files, criteria) {
 		a, _ := d.read(files[0].Properties)
 		b, _ := d.read(files[i].Properties)
-		if a > b && knownForAll(files, d) {
+		if a > b {
 			return text + fmt.Sprintf("; %s is better on %s (%s)",
 				nameOf(files, 0), d.name, d.text(files[0].Properties, files[i].Properties))
 		}
