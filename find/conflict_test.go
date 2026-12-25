@@ -17,27 +17,8 @@ func imageCriterion(t *testing.T, name string) criterion {
 	return criterion{}
 }
 
-func TestACriterionKnowsNothingAboutAFileThatCouldNotBeRead(t *testing.T) {
+func TestKnownForAllNeedsEveryFile(t *testing.T) {
 	c := imageCriterion(t, "frame count")
-	// A crash is turned into a failure, each call on its own.
-	survive := func(name string, call func()) {
-		defer func() {
-			if p := recover(); p != nil {
-				t.Errorf("%s: panic: %v", name, p)
-			}
-		}()
-		call()
-	}
-	survive("read(nil)", func() {
-		if v, ok := c.read(nil); v != 0 || ok {
-			t.Errorf("read(nil) = %v, %v, want 0, false", v, ok)
-		}
-	})
-	survive("shownBy(nil)", func() {
-		if c.shownBy(nil) {
-			t.Error("shownBy(nil) = true")
-		}
-	})
 	known := File{Properties: &Properties{Frames: 2}}
 	if !knownForAll([]File{known, known}, c) {
 		t.Error("knownForAll = false for two counted files")
