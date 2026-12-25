@@ -1,16 +1,18 @@
 # dedupe
 
-Find duplicate and near-duplicate media in a directory tree — pictures,
-recordings and video.
+Find duplicate and near-duplicate media and documents in a directory tree —
+pictures, recordings, video, PDF, Word, Excel, PowerPoint and OpenDocument —
+and identical files of every kind.
 
 ```
 dedupe ~/Downloads
 ```
 
-Every file is classified by **reading** it, then four passes run:
+Every file is classified by **reading** it, then the passes run:
 
-1. **Identical bytes.** Files are grouped by size, and only same-size files
-   are ever read — two files of different lengths cannot have the same bytes.
+1. **Identical bytes**, for every file of any type. Files are grouped by size,
+   and only same-size files are read in full — two files of different lengths
+   cannot have the same bytes.
 2. **Same picture, different bytes.** A JPEG re-encoding of a PNG shares no
    bytes with it at all. Uses the
    [PDQ perceptual hash](https://github.com/go-perceptual/pdq): distance 0 is
@@ -22,6 +24,8 @@ Every file is classified by **reading** it, then four passes run:
 4. **Same video, different bytes.** A 4K release and its 1080p encode. Uses
    [TMK+PDQF](https://github.com/go-perceptual/tmk): 0.7 or more is the same
    video.
+5. **Same text, different bytes.** A Word file and its PDF export. See
+   [Documents](#documents).
 
 ## It never trusts a filename
 
@@ -109,7 +113,7 @@ mark duplicate files without running `dedupe` and parsing its text:
 import "github.com/go-perceptual/dedupe/find"
 
 o := find.DefaultOptions() // the flag defaults of the command, exactly
-o.Only = find.KindImage    // optional: one pass only
+o.Only = find.KindImage    // optional: one pass only (identical files are always listed)
 res, err := find.Find(ctx, []string{"/photos"}, o)
 if err != nil {
 	return err // a missing root, an invalid option, or ctx cancelled
@@ -120,7 +124,9 @@ for _, g := range res.Exact { // also res.Near, res.Audio, res.Video
 ```
 
 `Result` carries the volume read (`Walked`, `Images`, `Recordings`, `Videos`,
-`NotMedia`, `Hashed`, `Skipped`) and the errors (`WalkErrors`, `ReadErrors`)
+`NotMedia`, `Hashed`, `Skipped`), the document results (`SameText`, `Similar`,
+`Contained`, `SimilarOmitted`, `ContainedOmitted`, `NotCompared` — none of them
+duplicates, see [Documents](#documents)) and the errors (`WalkErrors`, `ReadErrors`)
 beside the groups. ⛔ A non-empty error list means the groups are INCOMPLETE,
 exactly as the command's report says: check it before reading "no duplicates"
 as an answer.
@@ -149,7 +155,9 @@ before.
 | `--video-threshold` | 0.7 | TMK score at or above which two videos are the same |
 | `--audio-seconds` | 180 | compare at most this much of each recording |
 | `--video-seconds` | 180 | compare at most this much of each video |
-| `--only` | all | run one pass only: `image`, `audio` or `video` |
+| `--document-threshold` | 0.8 | shingle resemblance at or above which two documents are listed as similar text (never as duplicates) |
+| `--containment-threshold` | 0.9 | share of one document found in another at which it is reported as contained (not a duplicate) |
+| `--only` | all | run one pass only: `image`, `audio`, `video` or `document` |
 | `--min-size` | 1024 | ignore files smaller than this |
 | `--workers` | one per CPU | parallel hashers |
 | `--exact-only` | off | skip every perceptual pass |
@@ -209,6 +217,140 @@ It is a real recall risk rather than a free optimisation, so it is measured:
 A test fails if a true match's margin above the gate disappears, and fails if
 the gate stops rejecting unrelated material — a prefilter that rejects nothing
 has not saved anything.
+
+## Documents
+
+⛔ **Text that is alike is never a duplicate.** Only byte-identical files are
+duplicates: only they are counted as recoverable, and only for them is a copy to
+keep proposed. One word ("shall" / "shall not"), a figure, a header or a formula
+can change what a document says while leaving its text almost or exactly the
+same.
+
+The text of each document is extracted, normalised (NFKC, case folding;
+punctuation and spacing dropped), cut into shingles of 3
+consecutive words, and compared. In scripts written without spaces (Chinese,
+Japanese, Thai, ...) each character counts as a word. A sketch of each document (its
+128 smallest shingle hashes, see [MinHash](https://en.wikipedia.org/wiki/MinHash))
+proposes candidate pairs; **every candidate is then verified on the whole
+shingle sets**, so a reported score is exact, not an estimate. The sketch can
+still miss a pair.
+
+What can change a figure or an answer is not dropped: a decimal or grouping mark
+or a slash inside a number (`5/6` is not `5 6`), a minus sign before or after it
+(`4500-`) or after a currency code (`EUR-4500`, but not `COVID-19`), the parentheses around a figure alone (`(4,500)` is not `4,500`),
+currency and mathematical symbols, `%`, `‰`, digits raised after a digit (`10²`
+is not `102`), and check boxes and check marks. This covers the writings listed,
+not every way a meaning can hang on punctuation or layout.
+
+| format | what is read |
+|---|---|
+| PDF | the text of every page |
+| `.docx` and macro/template variants | body, footnotes and endnotes; **not** headers, footers or comments |
+| `.xlsx` | cell values in sheet order (stored values, not their displayed format) |
+| `.pptx` | slide text in slide order; not speaker notes |
+| `.odt`, `.ods`, `.odp` | the body of `content.xml`; annotations, notes and tracked deletions excluded |
+
+Three reports, none of them a list of duplicates:
+
+- **same extracted text** — the words are equal, one for one. The files differ,
+  and what was not read may differ too.
+- **similar text** — resemblance (Jaccard index of the shingle sets) of 0.8 or
+  more, pair by pair.
+- **one text inside another** — 90 % or more of the smaller document's shingles
+  are in the larger: an extract, or an earlier version.
+
+Each pair is shown with the words that differ (at most 8 places of 12 words),
+and each file with the parts it holds that were **not read**: headers, footers,
+comments, speaker notes, images, charts, diagrams, embedded files, drawings,
+annotations, form fields, attachments, imported content (`w:altChunk`),
+formulas (those without a stored value are counted), tracked deletions and symbol characters. Two files with the same
+text can differ entirely in these.
+
+⛔ **The list is not complete.** It is made from what the reader recognises: in
+OOXML the parts declared by content type or relationship and the usual entry
+names, in PDF the images of pages and forms, annotations and form fields. What
+it does not recognise is not named, so a file shown with no unread part has not
+been shown to say only what was compared.
+
+At most 1000 similar pairs and 1000 contained pairs are listed, the most alike
+first, and the number left out is printed. Documents with the same text are
+grouped, and one of them stands for the group in the pairs.
+
+### How the thresholds were chosen
+
+Measured on generated text (`go test ./document -run TestTheMeasurements -v`
+prints the table), resemblance / containment:
+
+| pair | 1-word | 3-word (used) | 5-word |
+|---|---|---|---|
+| `.docx` and a PDF of the same text | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 |
+| 1 word in 100 edited | 0.99 / 1.00 | 0.95 / 0.97 | 0.91 / 0.95 |
+| 1 word in 30 edited | 0.97 / 0.97 | 0.82 / 0.90 | 0.72 / 0.84 |
+| 1 word in 10 edited | 0.93 / 0.93 | 0.54 / 0.70 | 0.33 / 0.50 |
+| unrelated | 0.27 / 0.44 | 0.00 / 0.01 | 0.00 / 0.00 |
+| two invoices, one template | 0.84 / 0.92 | **0.75 / 0.85** | 0.67 / 0.80 |
+| the first quarter of a text | 0.38 / 1.00 | 0.25 / 1.00 | 0.25 / 1.00 |
+
+Single words do not separate unrelated texts from related ones well. With
+3-word shingles 0.8 keeps light edits and leaves the invoices below it. That
+margin is small, and an invoice template with 800 words of terms attached scores
+**0.954**. No threshold tells such a pair from an edited copy, which is why
+neither is called a duplicate.
+
+### Not compared
+
+A document that cannot be compared is listed as **NOT COMPARED** with the
+reason. It is never counted as having no duplicate, and identical copies of it
+are still found:
+
+- no text (a scanned or image-only document; there is no OCR), or fewer than 30
+  distinct shingles;
+- text in a PDF that cannot be decoded (no character map);
+- a password;
+- legacy `.doc`, `.xls`, `.ppt` and other OLE2 files (a reader can be plugged in
+  through `find.Options.Extractors`), and RTF;
+- a damaged file, an archive with two entries of one name, a reader that
+  crashed, or a limit exceeded.
+
+Limits (`document.DefaultLimits`, adjustable through
+`find.Options.DocumentLimits`): 64 MiB per file, 32 MiB per unpacked part,
+128 MiB unpacked in all, 8192 parts, 2000 pages, 1 Mi cells, 8 MiB of text,
+30 s per document, one expansion budget per file whatever its format, 8 MiB for
+the directory of an archive. Nothing remote is ever fetched.
+
+A document that runs past its time is reported as not compared, but Go cannot
+stop the goroutine that parses it, and the PDF and archive openers take no
+context: it runs until it returns. At most 4 documents are parsed at once,
+counting those abandoned that way. When all 4 places are held by parsers that
+have not returned, the further documents are reported as NOT COMPARED for that
+reason and the scan goes on to its end. A long-running program reading hostile
+files should still read them in a process it can end.
+
+### Limits of the method
+
+- A spreadsheet and its PDF export are not the same text when the displayed
+  format of a number differs from the stored value.
+- Text order matters: a wide sheet whose PDF export splits columns over pages
+  scores lower than its source.
+- `--min-size` (1024 bytes) applies to documents and to identical files alike;
+  lower it to include very small files.
+
+### Throughput
+
+`go test -run '^$' -bench . ./document`, one exclusive core of an AMD Ryzen 9
+7950X (linux/amd64, Go 1.27.5), generated documents of 2000 words:
+
+| step | time per document |
+|---|---|
+| read `.docx` | 0.63 ms |
+| read `.pptx` | 0.52 ms |
+| read `.odt` | 1.1 ms |
+| read PDF | 1.3 ms |
+| read `.xlsx` | 3.4 ms |
+| fingerprint and compare (1000 documents) | 0.40 ms |
+
+The generated files are small and simple; real ones carry styles and images.
+No other tool was measured against these figures.
 
 ## Single linkage, and what it costs
 

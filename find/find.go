@@ -1,12 +1,14 @@
-// Package find finds duplicate and near-duplicate media in a directory tree.
+// Package find finds duplicate and near-duplicate media and documents in a
+// directory tree.
 //
 // It is the grouping behind the dedupe command, importable so a program with
 // a window can mark duplicate files without running the command.
 //
-// Every file is classified by READING it, never by its extension. Then four
-// passes run: byte-identical files, and, for content that is the same although
-// the bytes are not, pictures (PDQ), recordings (chroma) and videos
-// (TMK+PDQF).
+// Every file is classified by READING it, never by its extension. Then five
+// passes run: byte-identical files of any kind; for content that is the same
+// although the bytes are not, pictures (PDQ), recordings (chroma) and videos
+// (TMK+PDQF); and documents with alike text (MinHash over the text), which are
+// reported apart and are never duplicates.
 //
 // ⛔ It reports. It does not delete, move or link anything, and no option
 // makes it: the perceptual passes are HEURISTICS with documented
@@ -19,6 +21,7 @@ import (
 	"os"
 	"sort"
 
+	"github.com/go-perceptual/dedupe/document"
 	"github.com/go-perceptual/pdq"
 	"github.com/go-perceptual/tmk"
 )
@@ -54,9 +57,23 @@ type Options struct {
 	// VideoSeconds bounds how many seconds of each video are compared (at
 	// least 1).
 	VideoSeconds int
-	// Only runs one perceptual pass: KindImage, KindAudio or KindVideo. Empty
-	// runs all three.
+	// Only runs one content pass: KindImage, KindAudio, KindVideo or
+	// KindDocument. Empty runs all four.
 	Only Kind
+	// DocumentResemblance is the shingle resemblance at or above which two
+	// documents are reported as having similar text (at most 1; zero means
+	// document.ResemblanceThreshold).
+	DocumentResemblance float64
+	// DocumentContainment is the share of one document's shingles found in
+	// another at or above which it is reported as an extract of it (at most 1;
+	// zero means document.ContainmentThreshold).
+	DocumentContainment float64
+	// DocumentLimits bounds the reading of each document; a zero field takes
+	// its value in document.DefaultLimits.
+	DocumentLimits document.Limits
+	// Extractors, when set, read formats the document package does not, and
+	// are tried before its own. A pointer, so that Options stays comparable.
+	Extractors *[]document.Extractor
 }
 
 // DefaultOptions returns the options the dedupe command runs with when given
@@ -70,6 +87,10 @@ func DefaultOptions() Options {
 		VideoThreshold: tmk.DefaultThreshold,
 		AudioSeconds:   AudioSecondsDefault,
 		VideoSeconds:   VideoSecondsDefault,
+
+		DocumentResemblance: document.ResemblanceThreshold,
+		DocumentContainment: document.ContainmentThreshold,
+		DocumentLimits:      document.DefaultLimits(),
 	}
 }
 
@@ -88,11 +109,15 @@ func (o Options) Validate() error {
 		return fmt.Errorf("AudioSeconds must be at least 1, got %d", o.AudioSeconds)
 	case o.VideoSeconds < 1:
 		return fmt.Errorf("VideoSeconds must be at least 1, got %d", o.VideoSeconds)
+	case !(o.DocumentResemblance >= 0 && o.DocumentResemblance <= 1):
+		return fmt.Errorf("DocumentResemblance must be between 0 and 1, got %v", o.DocumentResemblance)
+	case !(o.DocumentContainment >= 0 && o.DocumentContainment <= 1):
+		return fmt.Errorf("DocumentContainment must be between 0 and 1, got %v", o.DocumentContainment)
 	}
 	switch o.Only {
-	case "", KindImage, KindAudio, KindVideo:
+	case "", KindImage, KindAudio, KindVideo, KindDocument:
 	default:
-		return fmt.Errorf("Only must be image, audio or video, got %q", o.Only)
+		return fmt.Errorf("Only must be image, audio, video or document, got %q", o.Only)
 	}
 	return nil
 }
@@ -125,8 +150,23 @@ type Result struct {
 	// a file.
 	Exact, Near, Audio, Video []Group
 
-	// Hashed has an entry for every perceptual pass that ran (KindImage,
-	// KindAudio, KindVideo): the number of files it hashed.
+	// SameText, Similar and Contained are what comparing the text of documents
+	// found: the same words, nearly the same, or one document an extract or an
+	// earlier version of another. ⛔ None of them is a duplicate, and nothing in
+	// them is recoverable: a change of one word, a header, an image or a
+	// formula leaves the text alike. Identical documents are in Exact.
+	SameText           []DocumentGroup
+	Similar, Contained []DocumentPair
+	// SimilarOmitted and ContainedOmitted count the pairs left out of the two
+	// lists, which keep the most alike.
+	SimilarOmitted, ContainedOmitted int
+	// NotCompared are the documents whose text was not compared, with the
+	// reason. ⛔ Nothing is known about their near duplicates; identical
+	// copies of them are still in Exact.
+	NotCompared []document.NotCompared
+
+	// Hashed has an entry for every content pass that ran (KindImage,
+	// KindAudio, KindVideo, KindDocument): the number of files it hashed.
 	Hashed map[Kind]int
 	// Skipped counts images too featureless to match on (below MinQuality).
 	Skipped int
@@ -173,15 +213,13 @@ func find(ctx context.Context, roots []string, o Options) (Result, error) {
 	res.Walked = len(found)
 	res.WalkErrors = walkErrs
 
-	files, other, classErrs := classifyAll(ctx, found, o.Workers)
+	files, other, unclassified, classErrs := classifyAll(ctx, found, o.Workers)
 	images, audio, video := byKind(files)
-	res.Images, res.Recordings, res.Videos, res.NotMedia = len(images), len(audio), len(video), other
+	res.Images, res.Recordings, res.Videos, res.NotMedia = len(images), len(audio), len(video), len(other)
 	res.ReadErrors = classErrs
-	if len(files) == 0 {
-		return res, nil
-	}
 
-	exact, claimed, exactErrs := exactGroups(files)
+	// Identical bytes are duplicates whatever the file holds.
+	exact, claimed, exactErrs := exactGroups(append(append(append([]File{}, files...), other...), unclassified...))
 	for i := range exact {
 		sortGroup(&exact[i])
 	}
@@ -194,7 +232,14 @@ func find(ctx context.Context, roots []string, o Options) (Result, error) {
 	if o.ExactOnly {
 		return res, nil
 	}
+	// No file at all: Hashed stays nil, as no pass ran.
+	if len(files)+len(other) == 0 {
+		return res, nil
+	}
 	res.Hashed = map[Kind]int{}
+	if o.wants(KindDocument) {
+		documentPass(ctx, other, o, claimed, &res)
+	}
 	if o.wants(KindImage) && len(images) > 0 {
 		hs, s, errs := hashAll(ctx, images, o.MinQuality, o.Workers)
 		res.Skipped += s
