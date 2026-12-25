@@ -95,8 +95,12 @@ func zipFormat(r io.ReaderAt, size int64, head []byte, l Limits) (format string,
 			return "", refuse(format, "damaged package: two entries named %.80q", f.Name)
 		}
 		names[f.Name] = true
-		// Names written differently may still stand for one part.
-		name := entryName(f.Name)
+		// In OOXML, names written differently may still stand for one part.
+		// Those of the other formats are entry names, taken as written.
+		name := f.Name
+		if format == "ooxml" {
+			name = entryName(name)
+		}
 		if parts[name] {
 			return "", refuse(format, "damaged package: two entries named %.80q", name)
 		}
@@ -415,6 +419,9 @@ func readOOXML(ctx context.Context, data []byte, l Limits, out *textBuf, u *foun
 		MaxPackageBytes:      l.MaxFileBytes,
 		MaxUncompressedBytes: l.MaxExpandedBytes,
 		MaxParts:             l.MaxParts,
+		// A sheet has a relationship for each of its external hyperlinks,
+		// which are at most one a cell.
+		MaxRels: l.MaxCells,
 	})
 	if err != nil {
 		return "ooxml", err

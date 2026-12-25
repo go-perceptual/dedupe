@@ -34,6 +34,7 @@ const (
 	unreadAnnotations = "annotations"
 	unreadForms       = "form fields"
 	unreadAttachments = "attachments"
+	unreadImported    = "imported content"
 )
 
 // found collects the names of unread parts, each once.
@@ -101,6 +102,7 @@ var relationKinds = map[string]string{
 	"diagramData": unreadDiagrams,
 	"oleObject":   unreadEmbedded, "package": unreadEmbedded,
 	"drawing": unreadDrawings, "vmlDrawing": unreadDrawings,
+	"aFChunk": unreadImported, // what a w:altChunk brings in
 }
 
 // contentKinds names what a content type that holds a key is.

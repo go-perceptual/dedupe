@@ -6,9 +6,11 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-perceptual/dedupe/minhash"
 	"golang.org/x/text/cases"
+	"golang.org/x/text/currency"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -94,6 +96,34 @@ func bracketed(r []rune, open int) int {
 // marked reports that c is a box or a mark that answers a question.
 func marked(c rune) bool { return c >= '☐' && c <= '☒' || c >= '✓' && c <= '✘' }
 
+// signedAmounts parts a currency code written in capitals from the minus sign
+// after it: EUR-4500 is a negative amount, not a compound word as COVID-19 is.
+// It is done before the case is folded, which would make a code of "top-10".
+func signedAmounts(text string) string {
+	var b strings.Builder
+	last := 0
+	for i, c := range text {
+		if i < 3 || !dash(c) || !currencyCode(text[i-3:i]) {
+			continue
+		}
+		next, _ := utf8.DecodeRuneInString(text[i+utf8.RuneLen(c):])
+		before, _ := utf8.DecodeLastRuneInString(text[:i-3])
+		if unicode.IsDigit(next) && !unicode.IsLetter(before) {
+			b.WriteString(text[last:i])
+			b.WriteByte(' ')
+			last = i
+		}
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// currencyCode reports an ISO 4217 code written in capitals.
+func currencyCode(s string) bool {
+	u, err := currency.ParseISO(s)
+	return err == nil && u.String() == s
+}
+
 // Tokens splits a text into the words that are compared: compatibility
 // normalised (NFKC), case folded, punctuation and spacing dropped. A decimal or
 // grouping mark or a slash between two digits stays inside its number.
@@ -106,7 +136,7 @@ func marked(c rune) bool { return c >= '☐' && c <= '☒' || c >= '✓' && c <=
 // without spaces, every character is a token.
 func Tokens(text string) []string {
 	text = strings.ReplaceAll(text, "\u00ad", "") // soft hyphen
-	text = cases.Fold().String(norm.NFKC.String(raised(text)))
+	text = cases.Fold().String(norm.NFKC.String(raised(signedAmounts(text))))
 	r := []rune(text)
 	var out []string
 	start, single := -1, false

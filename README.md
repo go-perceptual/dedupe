@@ -237,7 +237,7 @@ still miss a pair.
 
 What can change a figure or an answer is not dropped: a decimal or grouping mark
 or a slash inside a number (`5/6` is not `5 6`), a minus sign before or after it
-(`4500-`), the parentheses around a figure alone (`(4,500)` is not `4,500`),
+(`4500-`) or after a currency code (`EUR-4500`, but not `COVID-19`), the parentheses around a figure alone (`(4,500)` is not `4,500`),
 currency and mathematical symbols, `%`, `‰`, digits raised after a digit (`10²`
 is not `102`), and check boxes and check marks. This covers the writings listed,
 not every way a meaning can hang on punctuation or layout.
@@ -262,8 +262,8 @@ Three reports, none of them a list of duplicates:
 Each pair is shown with the words that differ (at most 8 places of 12 words),
 and each file with the parts it holds that were **not read**: headers, footers,
 comments, speaker notes, images, charts, diagrams, embedded files, drawings,
-annotations, form fields, attachments, formulas (those without a stored value
-are counted), tracked deletions and symbol characters. Two files with the same
+annotations, form fields, attachments, imported content (`w:altChunk`),
+formulas (those without a stored value are counted), tracked deletions and symbol characters. Two files with the same
 text can differ entirely in these.
 
 ⛔ **The list is not complete.** It is made from what the reader recognises: in
